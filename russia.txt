@@ -1,0 +1,2969 @@
+#include <a_samp> // ������������ Bobrovsky
+#include <mxINI> // Убедись, что инклюд есть в папке pawno/include
+#include <Pawn.CMD> 
+#include <streamer>
+#include <sscanf2>
+// ---[ Настройки ]---
+#define DIALOG_REG 1 // ID диалога регистрации
+#define DIALOG_LOG 2 // ID диалога входа
+#define IsAdmin(%0,%1) (Player[%0][pAdmin] >= %1) 
+// �������������: IsAdmin(playerid, 3) � ��������, �������� �� ����� ������� 3 ������ ��� ����.
+#define DIALOG_SHOP_27_7 1234
+new Text:LogoF ;
+new SnowObject[MAX_PLAYERS];
+new PlayerText:SnowmanIcon[MAX_PLAYERS];
+new PlayerText:SnowmanText[MAX_PLAYERS];
+new moped_rental_pickup;
+new PlayerMoped[MAX_PLAYERS] = {INVALID_VEHICLE_ID, ...}; // ������ ID ������ ������
+new farmer_actor;
+new Text3D:farmer_label;
+new Text:TD_FarmerJob;
+new hosp_door_in;
+new hosp_door_out;
+new shop_enter;
+new shop_exit;
+new ent_hospital; // ���� � ��
+new exit_hospital; // ����� ��
+new hosp_skin_pickup; 
+new actorgb;
+new ent_zhek ; 
+new exit_zhek;
+new zhek_nps;
+#define MAX_GPS_LOCATIONS 100 
+#define GPS_FILE "gps_locations.ini" 
+
+enum gps_info {
+  gName[64],
+  Float:gX,
+  Float:gY,
+  Float:gZ
+}
+new GPSData[MAX_GPS_LOCATIONS][gps_info];
+new TotalGPS = 0; 
+new Float:WaterPoints[][] = {
+  {-231.7061, 989.6760, 19.5613},
+  {29.2787, 1084.0299, 19.7421},
+  {-98.5671, 1355.6942, 10.1277}
+};
+new PlayerText:Water_BG_L[MAX_PLAYERS], PlayerText:Water_BG_R[MAX_PLAYERS];
+new PlayerText:Water_Bar_L[MAX_PLAYERS], PlayerText:Water_Bar_R[MAX_PLAYERS];
+new PlayerText:Water_Btn_L[MAX_PLAYERS], PlayerText:Water_Btn_R[MAX_PLAYERS];
+
+new Float:Water_Val_L[MAX_PLAYERS], Float:Water_Val_R[MAX_PLAYERS];
+new bool:IsWaterGame[MAX_PLAYERS];
+new JanitorStep[MAX_PLAYERS]; // ������� ������ ��������
+new bool:IsCleaning[MAX_PLAYERS]; // ������: ��������� �� ������ ��� ���
+
+new Float:JanitorPoints[][] = {
+  {-88.3792, 1164.3477, 19.7421},
+  {-89.5502, 1128.3803, 19.7421},
+  {-149.9709, 1163.0708, 19.7499}
+};
+new DispatcherTask[MAX_PLAYERS][128];
+new Float:ElectricPoints[][] = {
+  {-40.7377, 1189.0834, 19.0078},
+  {-26.9781, 1087.7390, 19.7445},
+  {-169.9007, 1029.3145, 19.7344},
+  {-285.6078, 1052.8651, 19.7379},
+  {-364.4647, 1148.7255, 19.7391}
+};
+
+new CurrentPoint[MAX_PLAYERS]; // ����������, ����� �����, �� ����� ����� ������ �����
+new PlayerSkin[MAX_PLAYERS];
+new bool:pWorking[MAX_PLAYERS];    // ���������� �� �����
+new pJobStage[MAX_PLAYERS];       // ����: 1 - �� �����, 2 - �� �����
+new PlayerText:HungerTD[MAX_PLAYERS];
+new PizzaPickup;
+new PlayerText:Game_BarBG[MAX_PLAYERS];  // ��� �����
+new PlayerText:Game_BarZone[MAX_PLAYERS]; // ������� ���� (����)
+new PlayerText:Game_BarLine[MAX_PLAYERS]; // �������� ��������
+
+new bool:IsGameActive[MAX_PLAYERS]; // ���� �� ����
+new Float:Game_LinePos[MAX_PLAYERS]; // ������� ������� ��������
+new Game_Direction[MAX_PLAYERS];   // ����������� (0 - ������, 1 - �����)
+new Game_SuccessHits[MAX_PLAYERS];  // ���������� �������� �������
+new Game_Timer[MAX_PLAYERS];     // ������ ����������
+new Text3D:pStatusLabel[MAX_PLAYERS] = {Text3D:INVALID_3DTEXT_ID,  ... };
+#define publics:%0(%1)  forward %0(%1);public %0(%1)
+#define MAX_TEXT_TIMES 10 // �������� � ������� 
+
+new randomMessages[][128] =
+{
+    "{DC4747}[���������]: ������ �� ������� ��������  ",
+    "{DC4747}[���������]: �����- ����������",
+    "{DC4747}[���������]: ������ ���� ������ � ������ /menu ��� /mm"
+};
+
+const MAX_TEXT = sizeof(randomMessages); // ���������� ��������� �����
+new Text:MenuDraw;
+// ---[ Переменные игрока ]---
+enum pInfo
+{
+    pPass[32],
+    pMoney,
+    pScore, 
+    pHunger, 
+    pAdmin, // ������� 
+    pDonate, // �����
+    pVip, //������� ���
+    pExp, 
+    pMember, // id 1 �� 
+    pRank, 
+    pJob, 
+}
+new Player[MAX_PLAYERS][pInfo];
+new bool:IsLogged[MAX_PLAYERS]; // Проверка, авторизован ли игрок
+
+// ---[ При входе игрока ]---
+public OnPlayerConnect(playerid)
+{
+
+  // �������� ����
+  Player[playerid][pExp] = 0;
+
+  // ����� ������� �������� ��������� ������ ������:
+  Player[playerid][pScore] = 0;
+  Player[playerid][pAdmin] = 0;
+  Player[playerid][pVip] = 0;
+  Player[playerid][pDonate] = 0;
+  
+    // 1. Очищаем чат и переменные
+    IsLogged[playerid] = false;
+    for(new i=0; i<20; i++) SendClientMessage(playerid, -1, "");
+
+    // 2. Включаем "Режим зрителя" -> ЭТО СКРЫВАЕТ РАДАР � HUD
+    TogglePlayerSpectating(playerid, 1); 
+
+    // 3. Ставим камеру на красивый вид (например, пляж ЛС)
+    SetPlayerCameraPos(playerid, 2035.78, -1404.14, 172.82);
+    SetPlayerCameraLookAt(playerid, 1345.54, -1379.74, 115.61);
+
+    // 4. Проверяем наличие аккаунта
+    new name[MAX_PLAYER_NAME], string[128];
+    GetPlayerName(playerid, name, sizeof(name));
+
+    format(string, sizeof(string), "users/%s.ini", name); // Путь к файлу
+
+    if(fexist(string)) // Если файл есть -> Логин
+    {
+        ShowPlayerDialog(playerid, DIALOG_LOG, DIALOG_STYLE_PASSWORD, 
+            "{FFCC00}�����������", 
+            "{FFFFFF}���� ������� ���������������.\n ������� ��� ������ :", 
+            "����", "�����");
+    }
+    else // Если файла нет -> Регистрация
+    {
+        ShowPlayerDialog(playerid, DIALOG_REG, DIALOG_STYLE_INPUT,
+            "{FFCC00}�����������", 
+            "{FFFFFF}����� ���������� ��  Flineks Role Play!\n ���������� ������ ��� ������ ��������  :", 
+            "�����", "�����");
+    }
+    {
+        TextDrawShowForPlayer(playerid, LogoF);//���������� ����
+    }
+    // ��������-������
+    SnowmanIcon[playerid] = CreatePlayerTextDraw(playerid, 555.0, 405.0, ""); 
+    PlayerTextDrawFont(playerid, SnowmanIcon[playerid], 5);
+    PlayerTextDrawTextSize(playerid, SnowmanIcon[playerid], 45.0, 45.0); // ������ ������
+    PlayerTextDrawSetPreviewModel(playerid, SnowmanIcon[playerid], 19142);
+    PlayerTextDrawSetPreviewRot(playerid, SnowmanIcon[playerid], -10.0, 0.0, -20.0, 1.0);
+    PlayerTextDrawBackgroundColor(playerid, SnowmanIcon[playerid], 0x00000000);
+
+    // ������� "New Year!"
+    SnowmanText[playerid] = CreatePlayerTextDraw(playerid, 582.0, 422.0, "New Year!");
+    PlayerTextDrawFont(playerid, SnowmanText[playerid], 1); // ����� ��� �� ����
+    PlayerTextDrawLetterSize(playerid, SnowmanText[playerid], 0.25, 1.1); // ��������� ���������� �����
+    PlayerTextDrawColor(playerid, SnowmanText[playerid], 0xFFFFFFFF);
+    PlayerTextDrawSetOutline(playerid, SnowmanText[playerid], 1); // �������, ����� ��������
+
+  // ... ���� ������������ ��� (�����������, ��������� ���������� � �.�.) ...
+
+  // �������� ���������� ������
+  HungerTD[playerid] = CreatePlayerTextDraw(playerid, 500.0, 115.0, "Hunger: 100%"); // ���������� ��� ��������
+  PlayerTextDrawLetterSize(playerid, HungerTD[playerid], 0.25, 1.2); // ������ ������ (���� ������ ������������)
+  PlayerTextDrawAlignment(playerid, HungerTD[playerid], 1);
+  PlayerTextDrawColor(playerid, HungerTD[playerid], -1); // ����� ����
+  PlayerTextDrawSetShadow(playerid, HungerTD[playerid], 1);
+  PlayerTextDrawSetOutline(playerid, HungerTD[playerid], 0);
+  PlayerTextDrawBackgroundColor(playerid, HungerTD[playerid], 150);
+  PlayerTextDrawFont(playerid, HungerTD[playerid], 1); // ������� �����
+  PlayerTextDrawSetProportional(playerid, HungerTD[playerid], 1);
+  // �������� ������������� ���� (�����)
+PlayerTextDrawUseBox(playerid, HungerTD[playerid], 1);
+
+// ������������� ���� ����� (��������� � ��������� �������������)
+PlayerTextDrawBoxColor(playerid, HungerTD[playerid], 0xFF8800AA); 
+
+// ������������� ������ ����� (������)
+// ��������: 630.0 � ��� ���������� ������ �������. 
+// ���� ���� ������� ����� ��� �������, ����� ��� �����.
+PlayerTextDrawTextSize(playerid, HungerTD[playerid], 630.000000, 0.000000);
+
+ RemoveBuildingForPlayer(playerid, 1294, -250.2485, 1213.6137, 19.9363, 10.0);
+    return 1;
+}
+
+public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
+{
+  new name[MAX_PLAYER_NAME], path[128];
+  GetPlayerName(playerid, name, sizeof(name));
+  format(path, sizeof(path), "users/%s.ini", name);
+
+ switch(dialogid) 
+{
+  // switch(dialogid)
+    case 1234:
+  {
+    if(!response) return 1;
+    switch(listitem)
+    {
+      case 0: // �������� 
+      {
+        if(GetPlayerMoney(playerid) < 50) return SendClientMessage(playerid, 0xFF0000FF, "������������ �����!");
+        GivePlayerMoney(playerid, -50);
+        new Float:hp; GetPlayerHealth(playerid, hp);
+        SetPlayerHealth(playerid, (hp > 80.0) ? 100.0 : hp + 20.0);
+        ApplyAnimation(playerid, "FOOD", "EAT_Burger", 4.1, 0, 0, 0, 0, 0);
+        SendClientMessage(playerid, 0x00FF00FF, "�� ������ � ����� �������� (+20 HP)");
+      }
+      case 1: // ������
+      {
+        if(GetPlayerMoney(playerid) < 30) return SendClientMessage(playerid, 0xFF0000FF, "������������ �����!");
+        GivePlayerMoney(playerid, -30);
+        new Float:hp; GetPlayerHealth(playerid, hp);
+        SetPlayerHealth(playerid, (hp > 90.0) ? 100.0 : hp + 10.0);
+        SetPlayerSpecialAction(playerid, SPECIAL_ACTION_DRINK_SPRUNK);
+        SendClientMessage(playerid, 0x00FF00FF, "�� ������ ������ (+10 HP)");
+      }
+        case 2: // ���������� ����� (������ ���� ������ ��� ����)
+  {
+   if(GetPlayerMoney(playerid) < 500) return SendClientMessage(playerid, 0xFF0000FF, "������������ �����!");
+   GivePlayerMoney(playerid, -500);
+
+   new chance = random(100); // ���� �� 0 �� 99
+
+   if(chance < 15) // 15% ���� �� ������� ����
+   {
+    new win = 100 + random(900); 
+    GivePlayerMoney(playerid, win);
+    new str[64];
+    format(str, sizeof(str), "�� �������� %d$!", win);
+    SendClientMessage(playerid, 0xFFFF00FF, str);
+   }
+   else if(chance == 99) // 1% ���� �� �������
+   {
+    new jackpot = 5000 + random(5000); 
+    GivePlayerMoney(playerid, jackpot);
+    new str[64];
+    format(str, sizeof(str), "�������! �� �������� %d$!", jackpot);
+    SendClientMessage(playerid, 0xFFD700FF, str);
+   }
+   else // 84% ���� ���������
+   {
+    SendClientMessage(playerid, 0xAAAAAAFF, "����� �������� ������.");
+   }
+  }
+      case 3: // �����
+      {
+        if(GetPlayerMoney(playerid) < 1000) return SendClientMessage(playerid, 0xFF0000FF, "������������ �����!");
+        GivePlayerMoney(playerid, -1000);
+        for(new i = 0; i < MAX_PLAYERS; i++) ShowPlayerNameTagForPlayer(i, playerid, false);
+        SetPlayerAttachedObject(playerid, 3, 19036, 2, 0.1, 0.04, 0.0, 90.0, 90.0, 0.0);
+        SendClientMessage(playerid, 0x00FF00FF, "�� ������ ����� (��� �����)");
+      }
+      case 4: // �����
+      {
+        if(GetPlayerMoney(playerid) < 150) return SendClientMessage(playerid, 0xFF0000FF, "������������ �����!");
+        GivePlayerMoney(playerid, -150);
+        GivePlayerWeapon(playerid, 14, 1);
+        SendClientMessage(playerid, 0x00FF00FF, "�� ������ ����� ������.");
+        ApplyAnimation(playerid, "CASINO", "manpoker_win", 4.1, 0, 0, 0, 0, 0);
+      }
+    }
+    return 1; // ��������� ��������� ������ �������
+  }
+  
+ 
+    case DIALOG_REG:
+    {
+      if(!response) return Kick(playerid);
+      if(strlen(inputtext) < 4 || strlen(inputtext) > 30) 
+      {
+        return ShowPlayerDialog(playerid, DIALOG_REG, DIALOG_STYLE_INPUT, "{FFCC00}������", "���������� ������ �� 4 �� 30 ��������:", "�����", "�����");
+      }
+
+      new File = ini_createFile(path);
+      if(File < 0) File = ini_openFile(path);
+
+      if(File >= 0)
+      {
+        ini_setString(File, "Password", inputtext);
+        ini_setInteger(File, "Money", 500);
+        ini_setInteger(File, "Score", 1);
+        ini_setInteger(File, "Hunger", 100);
+       ini_setInteger(File, "Admin", 0); // ���������� � ����, ��� ������� ������ 0
+       ini_setInteger(File, "Donate", 0);
+       ini_setInteger(File, "Vip", 0);
+       ini_setInteger(File, "Exp", Player[playerid][pExp]); // ��������� ����
+       ini_setInteger(File, "Member", 0);
+       ini_setInteger(File, "Rank", 0);
+       ini_setInteger(File, "Job", 0);
+       
+        ini_closeFile(File);
+      }
+
+      Player[playerid][pMoney] = 500;
+      Player[playerid][pScore] = 1;
+      Player[playerid][pHunger] = 100;
+      Player[playerid][pAdmin] = 0;
+      Player[playerid][pDonate] = 0;
+      Player[playerid][pVip] = 0;
+      Player[playerid][pMember] = 0;
+      Player[playerid][pRank] = 0;
+      Player[playerid][pJob] = 0;
+      IsLogged[playerid] = true;
+
+      GivePlayerMoney(playerid, 500);
+      SetPlayerScore(playerid, 1);
+      PlayerTextDrawShow(playerid, HungerTD[playerid]);
+
+      SpawnPlayer(playerid);
+      SendClientMessage(playerid, 0x00FF00FF, "������� ������� ������!�������� ����.");
+      return 1;
+    }
+        case 999:
+{
+  if(!response) return 1;
+  switch(listitem)
+  {
+    case 0: // ����������
+    {
+      new stats_str[600], p_name[MAX_PLAYER_NAME], v_name[32];
+      GetPlayerName(playerid, p_name, sizeof(p_name));
+
+      switch(Player[playerid][pVip])
+      {
+        case 0: v_name = "{AAAAAA}���";
+        case 1: v_name = "{CD7F32}Bronze VIP";
+        case 2: v_name = "{C0C0C0}Silver VIP";
+        case 3: v_name = "{FFD700}Gold VIP";
+        default: v_name = "{AAAAAA}���";
+      }
+
+      format(stats_str, sizeof(stats_str),
+        "{FFFFFF}�������:\t\t{FFFF00}%s\n\
+        {FFFFFF}�������:\t\t{FFFF00}%d\n\
+        {FFFFFF}������:\t\t{00FF00}$%d\n\
+        {FFFFFF}�������:\t\t{FF8800}%d%%\n\
+        {FFFFFF}VIP-������:\t\t%s",
+        p_name, GetPlayerScore(playerid), GetPlayerMoney(playerid), Player[playerid][pHunger], v_name);
+
+      ShowPlayerDialog(playerid, 889, DIALOG_STYLE_MSGBOX, "{FFFF00}���������� ���������", stats_str, "�������", "");
+    }
+    case 1: // �������
+    {
+      new cmd_list[512];
+      format(cmd_list, sizeof(cmd_list),
+        "{FFFFFF}/menu {FFFF00}- ������� ����\n\
+        {FFFFFF}/stats {FFFF00}- ���������� ���������\n\
+        {FFFFFF}/eat {FFFF00}- ������� �������\n\
+        {FFFFFF}/report {FFFF00}- ����� � ��������������\n\
+        {FFFFFF}/gps {FFFF00}- ��������� �� �������");
+
+      ShowPlayerDialog(playerid, 901, DIALOG_STYLE_MSGBOX, "{FFFF00}������ ������", cmd_list, "�����", "�����");
+    }
+    case 2: // GPS
+    {
+      ShowPlayerDialog(playerid, 902, DIALOG_STYLE_LIST, "{FFFF00}��������� (GPS)", 
+        "1. �����\n2. ��������\n3. ���� (���)\n4. ������� �����", "�������", "�����");
+    }
+    case 3: // �����
+    {
+      new d_str[512];
+      format(d_str, sizeof(d_str), 
+        "{FFFFFF}��� ������: {FFFF00}%d ���.\n\n\
+        1. �������� ����� �� ������ {00FF00}($10.000 �� 1�)\n\
+        2. ������������ ������� {FF8800}(5�)\n\
+        3. {CD7F32}��������� VIP {FFFFFF}(100�)\n\
+        4. {C0C0C0}���������� VIP {FFFFFF}(200�)\n\
+        5. {FFD700}������� VIP {FFFFFF}(300�)", 
+        Player[playerid][pDonate]);
+      ShowPlayerDialog(playerid, 910, DIALOG_STYLE_LIST, "{FFFF00}����� �������", d_str, "�������", "�����");
+    }
+  }
+  return 1;
+}
+case 910:
+{
+  if(!response) return OpenMainMenu(playerid);
+  switch(listitem)
+  {
+    case 2: // 1. �������� �����
+    {
+      ShowPlayerDialog(playerid, 911, DIALOG_STYLE_INPUT, "{FFFF00}�����", "{FFFFFF}������� ����� ������ ��� ������:", "��������", "�����");
+    }
+    case 3: // 2. ������������ �������
+    {
+      if(Player[playerid][pDonate] < 5) return SendClientMessage(playerid, 0xFF0000FF, "������������ ������!");
+      Player[playerid][pDonate] -= 5;
+      Player[playerid][pHunger] = 100;
+      SendClientMessage(playerid, 0x00FF00FF, "�� ������������ �������!");
+    }
+    case 4: // 3. ��������� VIP
+    {
+      if(Player[playerid][pDonate] < 100) return SendClientMessage(playerid, 0xFF0000FF, "����� 100 ������!");
+      Player[playerid][pDonate] -= 100;
+      Player[playerid][pVip] = 1;
+      SendClientMessage(playerid, 0xCD7F32FF, "�� ������ ������ ��������� VIP!");
+    }
+    case 5: // 4. ���������� VIP
+    {
+      if(Player[playerid][pDonate] < 200) return SendClientMessage(playerid, 0xFF0000FF, "����� 200 ������!");
+      Player[playerid][pDonate] -= 200;
+      Player[playerid][pVip] = 2;
+      SendClientMessage(playerid, 0xC0C0C0FF, "�� ������ ������ ���������� VIP!");
+    }
+    case 6: // 5. ������� VIP
+    {
+      if(Player[playerid][pDonate] < 300) return SendClientMessage(playerid, 0xFF0000FF, "����� 300 ������!");
+      Player[playerid][pDonate] -= 300;
+      Player[playerid][pVip] = 3;
+      SendClientMessage(playerid, 0xFFD700FF, "�� ������ ������ ������� VIP!");
+    }
+  }
+  return 1;
+}
+case 911: // ���� ����� ��� ������ �� ������
+{
+  if(!response) return OpenMainMenu(playerid); // ����� ���� ������
+  new amount = strval(inputtext);
+  if(amount < 1 || amount > Player[playerid][pDonate]) return SendClientMessage(playerid, 0xFF0000FF, "�������� �����!");
+
+  Player[playerid][pDonate] -= amount;
+  GivePlayerMoney(playerid, amount * 10000); // ���� 1� = 10�
+
+  new str[128];
+  format(str, sizeof(str), "�� ������� �������� %d ���. �� $%d!", amount, amount * 10000);
+  SendClientMessage(playerid, 0x00FF00FF, str);
+  return 1;
+}
+
+// ������ ��� ���� (��������� ������ "�����")
+case 890: 
+{
+  if(response) // ���� ����� ������ �1 (�����)
+  {
+    OpenMainMenu(playerid); // ��������� ������� ���� �����
+  }
+  return 1;
+}
+
+case 891: // ������ �� ������� ������
+{
+  if(response) // ���� ����� ����� ������ ������ ("�����")
+  {
+    OpenMainMenu(playerid); // �������� �������, ������� ����� ������� ������� ����
+  }
+  // ���� ����� ������ ������ ("�����") � ������ ������ ���������
+  return 1;
+}
+case 778: // ������ ����
+{
+ if(!response) return 1;
+
+ new level = Player[playerid][pScore]; 
+
+ switch(listitem)
+ {
+case 0: // �������
+{
+  Player[playerid][pJob] = 1;
+  JanitorStep[playerid] = 0;
+  SetPlayerCheckpoint(playerid, JanitorPoints[0][0], JanitorPoints[0][1], JanitorPoints[0][2], 3.0);
+  SendClientMessage(playerid, 0x00FF00FF, "�������: ��� ���� �����. ������ ����� �������� �� �����!");
+}
+  case 1: // ��������
+ {
+  if(Player[playerid][pScore] < 2) return SendClientMessage(playerid, 0xFF0000FF, "�������: ��� ���! ����� 2 �������.");
+
+  Player[playerid][pJob] = 2;
+  SetNextElectricPoint(playerid); // ������ ������ ������
+  SendClientMessage(playerid, 0x00FF00FF, "�������: ������ �� ��������. ������ ����� � ����������!");
+ }
+ case 2: // ���������
+ {
+  if(level < 3) return SendClientMessage(playerid, 0xFF0000FF, "�������: ����� 3 �������, ����� ����� �������.");
+  Player[playerid][pJob] = 3;
+  SendClientMessage(playerid, 0x00FF00FF, "�������: �� ������ ���������. ������� ���� � ��������.");
+ }
+ case 3: // ���������
+{
+ if(Player[playerid][pScore] < 4) return SendClientMessage(playerid, -1, "����� 4 �������!");
+
+ Player[playerid][pJob] = 4;
+
+ SetNextWaterPoint(playerid); 
+
+ SendClientMessage(playerid, 0x00FF00FF, "�������: �� ������. ������ ����� �������� �� �����!");
+ return 1;
+}
+ case 4: // ���������
+ {
+  if(level < 5) return SendClientMessage(playerid, 0xFF0000FF, "�������: ������������� ������. ��� ���� �� 5 ������.");
+  Player[playerid][pJob] = 5;
+  SendClientMessage(playerid, 0x00FF00FF, "�������: ������ �� ���������. �������� ������ �� ���������.");
+ }
+ case 5: // ���������
+ {
+  Player[playerid][pJob] = 0;
+  SendClientMessage(playerid, 0xAAAAAAFF, "�������: ��������! ������ �� ������������.");
+ }
+ }
+ return 1;
+}
+case 779: 
+{
+ if(!response) return 1;
+
+ if(strlen(inputtext) < 1) return SendClientMessage(playerid, 0xFF0000FF, "�� ������ �� �����!");
+
+ // strcmp ������ 0, ���� ������ �������. ��������� �������� true ���������� ������� ����.
+ if(!strcmp(inputtext, DispatcherTask[playerid], true))
+ {
+ GivePlayerMoney(playerid, 250);
+ SendClientMessage(playerid, 0x00FF00FF, "�� ������� ���������� �����! ��������� 250$.");
+ PlayerPlaySound(playerid, 1058, 0.0, 0.0, 0.0);
+ }
+ else 
+ {
+ SendClientMessage(playerid, 0xFF0000FF, "������! ������ ���������� �������.");
+ PlayerPlaySound(playerid, 1085, 0.0, 0.0, 0.0);
+ }
+ return 1;
+}
+      case 888:
+{
+ if(!response) return 1;
+
+ new price, boost;
+ switch(listitem)
+ {
+ case 0: { price = 300; boost = 10; } // �������: +10 � ������
+ case 1: { price = 800; boost = 25; } // �������: +25 � ������
+ case 2: { price = 200; boost = 5; } // �������: +5 � ������
+ }
+
+ if(GetPlayerMoney(playerid) < price) return SendClientMessage(playerid, 0xFF0000FF, "������������ �����!");
+
+ GivePlayerMoney(playerid, -price);
+ PlayerPlaySound(playerid, 1054, 0.0, 0.0, 0.0); // ���� �������� ����������
+ Player[playerid][pHunger] += boost;
+ if(Player[playerid][pHunger] > 100) Player[playerid][pHunger] = 100;
+
+ // ��������� ��������� ������
+ new h_str[32];
+ format(h_str, sizeof(h_str), "Hunger: %d%%", Player[playerid][pHunger]);
+ PlayerTextDrawSetString(playerid, HungerTD[playerid], h_str);
+
+ ApplyAnimation(playerid, "FOOD", "EAT_Burger", 4.1, 0, 1, 1, 1, 1);
+ SendClientMessage(playerid, 0xFFFF00FF, "�� ������� ����������!");
+ return 1;
+ }
+    case DIALOG_LOG:
+    {
+      if(!response) return Kick(playerid);
+
+      new File = ini_openFile(path);
+      new pass[32];
+      ini_getString(File, "Password", pass);
+
+      if(!strcmp(inputtext, pass, false)) 
+      {
+        ini_getInteger(File, "Money", Player[playerid][pMoney]);
+        ini_getInteger(File, "Score", Player[playerid][pScore]);
+        ini_getInteger(File, "Hunger", Player[playerid][pHunger]);
+        ini_getInteger(File, "Admin", Player[playerid][pAdmin]) ;
+        ini_getInteger(File, "Donate", Player[playerid][pDonate]);
+        ini_getInteger(File, "Vip", Player[playerid][pVip]);
+        ini_getInteger(File, "Exp", Player[playerid][pExp]); // ��������� ����
+        ini_getInteger(File, "Member", Player[playerid][pMember]);
+        ini_getInteger(File, "Rank", Player[playerid][pRank]);
+        ini_getInteger(File, "Job", Player[playerid][pJob]);
+        ini_closeFile(File);
+
+        if(Player[playerid][pHunger] <= 0) Player[playerid][pHunger] = 100;
+
+        ResetPlayerMoney(playerid);
+        GivePlayerMoney(playerid, Player[playerid][pMoney]);
+        SetPlayerScore(playerid, Player[playerid][pScore]);
+
+        IsLogged[playerid] = true;
+        PlayerTextDrawShow(playerid, HungerTD[playerid]);
+
+        SpawnPlayer(playerid);
+        SendClientMessage(playerid, 0x00FF00FF, "�� ������� �����!�������� ���� ");
+      }
+      else
+      {
+        ini_closeFile(File);
+        ShowPlayerDialog(playerid, DIALOG_LOG, DIALOG_STYLE_PASSWORD, "{FF0000}������!", "�������� ������!\n���������� ��� ���:", "����", "�����");
+      }
+
+
+      return 1;
+    }
+  }
+  if(dialogid == 8800)
+  {
+    if(response)
+    {
+      SetPlayerCheckpoint(playerid, GPSData[listitem][gX], GPSData[listitem][gY], GPSData[listitem][gZ], 4.0);
+      
+      new str[128];
+      format(str, sizeof(str), "�� ���������� ������� ��: {FFFF00}%s", GPSData[listitem][gName]);
+      SendClientMessage(playerid, 0x00FF00FF, str);
+    }
+    return 1;
+  }
+  return 1;
+}
+
+
+public OnGameModeInit()
+{
+    LoadGPS( ) ; 
+    LogoF = TextDrawCreate(30.000000, 410.000000, "Flineks");
+        TextDrawLetterSize(LogoF, 0.700000, 3.200000); // ������ �����
+            TextDrawAlignment(LogoF, 1);
+                TextDrawColor(LogoF, 0xFFFF00FF); // ������ ���� ��� �� ��������
+                    TextDrawSetShadow(LogoF, 0);
+                        TextDrawSetOutline(LogoF, 2); // ������ ������ �������
+                            TextDrawBackgroundColor(LogoF, 0x000000FF); // ���� ������� (������)
+                                TextDrawFont(LogoF, 2); // ������ �����
+                                    TextDrawSetProportional(LogoF, 1);
+                                    
+                                        // ���������� �� ������ ���������
+                                            moped_rental_pickup = CreatePickup(1239, 23, 89.7344, 1181.9289, 18.6640, -1);
+                                            
+                                                // ������� ��� ����� (���� ����������)
+                                                    moped_rental_pickup = CreatePickup(1239, 23, 89.7344, 1181.9289, 18.6640, -1);
+
+                                                        // ������� 3D ������� ��� �������
+                                                            // ���������: �����, ���� (������), X, Y, Z (+0.7 ��� ������), ��������� ��������� (15 ������), ����������� ���, ���� ��������� ����� �����
+                                                                Create3DTextLabel("{FFFF00}������ �������\n{FFFFFF}���������", 0xFFFFFFFF, 89.7344, 1181.9289, 19.35, 15.0, 0, 1);
+// ����� ����� �� ����� ��
+ent_hospital = CreatePickup(19130, 1, -318.8733, 1048.2346, 20.3403, 0);
+
+// ����� ������ ������ ��������� ��
+exit_hospital = CreatePickup(19130, 1, 1154.8209, -1327.1456, 3001.0400, 0);
+// ����� ����� ������ (���������� �3)
+hosp_door_in = CreatePickup(19130, 1, 1140.0577, -1340.4685, 3001.0400, 0);
+// ����� ���������� �� ������ �����������
+hosp_skin_pickup = CreatePickup(1275, 23, 1142.4545, -1314.1613, 3001.0400, 0);
+// ������� ��� �������
+Create3DTextLabel("{33CCFF}����������\n{FFFFFF}���������, ����� ������ �����", 0xFFFFFFFF, 1142.4545, -1314.1613, 3001.5, 10.0, 0, 1);
+
+// ����� ������ ��-�� ����� (���������� �1)
+hosp_door_out = CreatePickup(19130, 1, 1139.8800, -1341.7503, 3001.0559, 0);
+   
+// --- [ ��� �1 ] ---
+// ������� ����� �������� (���� 153)
+new zhek_npc = CreateActor(153, -251.0723, 1214.8643, 0.3653, 271.7873); 
+for(new i = 0; i < sizeof(JanitorPoints); i++)
+{
+  CreateDynamicObject(2680, JanitorPoints[i][0], JanitorPoints[i][1], JanitorPoints[i][2] - 0.9, 0.0, 0.0, 0.0);
+  CreateDynamic3DTextLabel("{FFFFFF}�����\n{777777}������� Y", 0xFFFFFFFF, JanitorPoints[i][0], JanitorPoints[i][1], JanitorPoints[i][2] + 0.3, 10.0);
+}
+for(new i = 0; i < sizeof(JanitorPoints); i++)
+{
+  // ������ ������� �� ������ �� 3-� �����
+  CreateDynamic3DTextLabel("{FFFFFF}����� ��� ������\n{777777}����������� Y", 0xFFFFFFFF, JanitorPoints[i][0], JanitorPoints[i][1], JanitorPoints[i][2] + 0.5, 10.0);
+}
+CreateDynamic3DTextLabel("{FFFF00}���� ����������\n{FFFFFF}������� ALT ��� ������", 0xFFFFFFFF, -248.7089, 1219.5668, 1.3, 10.0);
+// 3D ����� ��� ������� �����
+CreateDynamic3DTextLabel("{FFFF00}������� (��������� ����)\n{FFFFFF}������� ALT ��� ���������", 0xFFFFFFFF, -251.0723, 1214.8643, 1.4, 10.0);
+// ���� ������ (ID 8556)
+CreateDynamicObject(12959, -258.3727, 1215.9620, 18.7421, 0.0, 0.0, 0); 
+// ����� ����� �� ����� (� ������)
+ent_zhek = CreateDynamicPickup(19130, 23, -250.2485, 1213.6137, 19.9363, 0); 
+//�������� 
+for(new i = 0; i < sizeof(ElectricPoints); i++)
+{
+  CreateDynamicObject(2344, ElectricPoints[i][0], ElectricPoints[i][1], ElectricPoints[i][2], 0.0, 0.0, 0.0);
+  CreateDynamic3DTextLabel("{FFFF00}������������\n{FFFFFF}��� �1", 0xFFFFFFFF, ElectricPoints[i][0], ElectricPoints[i][1], ElectricPoints[i][2] + 0.8, 10.0);
+}
+// ����� ������ (������ ������ ���������)
+// Z ���� ��������� (-0.1), ����� ����� �� ���������� � ���
+exit_zhek = CreateDynamicPickup(19130, 23, -242.6981, 1215.3021, -0.1, -1); 
+// �������������� ����� � ����� (����� "i")
+// CreateDynamicPickup(1239, 23, -258.3727, 1215.9620, 19.7421, -1);
+// ����� 1
+CreateDynamicObject(3643, -231.7061, 989.6760, 19.8, 0.0, 0.0, 0.0); // Z ���� 19.5, ������ 19.8
+CreateDynamic3DTextLabel("{0000FF}���������\n{FFFFFF}������� ALT", 0xFFFFFFFF, -231.7061, 989.6760, 20.3, 15.0);
+
+// ����� 2
+CreateDynamicObject(3643, 29.2787, 1084.0299, 20.0, 0.0, 0.0, 0.0); // Z ���� 19.7, ������ 20.0
+CreateDynamic3DTextLabel("{0000FF}���������\n{FFFFFF}������� ALT", 0xFFFFFFFF, 29.2787, 1084.0299, 20.5, 15.0);
+
+// ����� 3
+CreateDynamicObject(3643, -98.5671, 1355.6942, 10.4, 0.0, 0.0, 0.0); // Z ���� 10.1, ������ 10.4
+CreateDynamic3DTextLabel("{0000FF}���������\n{FFFFFF}������� ALT", 0xFFFFFFFF, -98.5671, 1355.6942, 10.9, 15.0);
+// ����� ��� ������
+// CreateDynamic3DTextLabel("{FFFF00}��� �1\n{FFFFFF}���������������", 0xFFFFFFFF, -258.3727, 1215.9620, 20.8, 15.0);                        
+       // ���� 
+
+CreateDynamicObject(16213, -145.32454, 1230.78418, -4.02720, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(3303, -253.01920, 1176.15601, 2.04840, 356.85840, 0.00000, 0.00000);
+ CreateDynamicObject(19404, -243.20265, 1209.15149, 1.08020, 0.00000, 0.00000, 90.00000);
+ CreateDynamicObject(19358, -246.40359, 1209.17224, 1.08020, 0.00000, 0.00000, 90.00000); 
+CreateDynamicObject(19404, -249.61490, 1209.17529, 1.08020, 0.00000, 0.00000, 90.00000); 
+CreateDynamicObject(19358, -251.51489, 1213.98291, 1.08020, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(19404, -256.00909, 1209.17285, 1.08020, 0.00000, 0.00000, 90.00000); 
+CreateDynamicObject(19450, -257.53595, 1213.93115, 1.08020, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(19358, -257.51282, 1220.25439, 1.08020, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(19404, -255.99490, 1221.83899, 1.08020, 0.00000, 0.00000, 90.00000); 
+CreateDynamicObject(19358, -252.80110, 1221.84277, 1.08020, 0.00000, 0.00000, 90.00000); 
+CreateDynamicObject(19404, -249.69565, 1221.85217, 1.08020, 0.00000, 0.00000, 90.00000); 
+CreateDynamicObject(19358, -246.50220, 1221.85498, 1.08020, 0.00000, 0.00000, 90.00000); 
+CreateDynamicObject(19404, -243.35381, 1221.86292, 1.08020, 0.00000, 0.00000, 90.00000); 
+CreateDynamicObject(19388, -241.65691, 1215.39465, 1.08020, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(19404, -241.69734, 1210.71838, 1.08020, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(19431, -241.67821, 1213.00659, 1.08020, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(19404, -241.67059, 1220.16345, 1.08020, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(19431, -241.65860, 1217.76306, 1.08020, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(19431, -241.57687, 1222.53577, 1.08020, 0.00000, 0.00000, -18.00000); 
+CreateDynamicObject(19377, -246.80659, 1213.85767, 2.63770, 0.00000, -90.00000, 0.00000); 
+CreateDynamicObject(19377, -257.26590, 1213.85254, 2.63770, 0.00000, -90.00000, 0.00000); 
+CreateDynamicObject(19377, -246.56400, 1223.45386, 2.63770, 0.00000, -90.00000, 0.00000); 
+CreateDynamicObject(19377, -257.06610, 1223.48535, 2.63770, 0.00000, -90.00000, 0.00000); 
+CreateDynamicObject(1649, -243.78755, 1209.14636, 0.82000, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(1649, -249.18649, 1209.15063, 0.82000, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(1649, -255.65730, 1209.09094, 0.82000, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(1649, -255.91721, 1221.88330, 0.82000, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(1649, -249.79620, 1221.86865, 0.82000, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(1649, -244.01100, 1221.88135, 0.82000, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(1649, -241.66229, 1220.45447, 0.82000, 0.00000, 0.00000, 90.00000); 
+CreateDynamicObject(1649, -241.65643, 1211.60193, 0.82000, 0.00000, 0.00000, 90.00000); 
+CreateDynamicObject(1569, -241.68410, 1214.66504, -0.64930, 0.00000, 0.00000, 90.00000); 
+CreateDynamicObject(19377, -246.86617, 1213.83911, -0.72060, 0.00000, -90.00000, 0.00000); 
+CreateDynamicObject(19377, -257.35239, 1213.86243, -0.72060, 0.00000, -90.00000, 0.00000); 
+CreateDynamicObject(19377, -257.06610, 1223.48535, -0.72060, 0.00000, -90.00000, 0.00000); 
+CreateDynamicObject(19377, -246.56400, 1223.45386, -0.72060, 0.00000, -90.00000, 0.00000); 
+CreateDynamicObject(19377, -246.20221, 1218.50159, -4.78422, 0.00000, 0.00000, 90.00000); 
+CreateDynamicObject(19377, -256.74799, 1220.75403, -4.78420, 0.00000, 0.00000, 62.00000); 
+CreateDynamicObject(1491, -252.52570, 1218.48157, -2.02180, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(19377, -251.81195, 1203.28076, -0.80180, 0.00000, 0.00000, 90.00000); 
+CreateDynamicObject(19377, -242.52969, 1203.27441, -0.80180, 0.00000, 0.00000, 90.00000); 
+CreateDynamicObject(19377, -257.39801, 1207.40833, -0.80180, 0.00000, 0.00000, 14.00000); 
+CreateDynamicObject(19377, -237.34756, 1205.32300, -0.80180, 0.00000, 0.00000, -50.00000); 
+CreateDynamicObject(19377, -230.86742, 1210.98035, -0.80180, 0.00000, 0.00000, -50.00000); 
+CreateDynamicObject(19377, -228.12292, 1217.76379, -0.80180, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(19377, -228.35448, 1225.99060, -0.80180, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(2172, -242.64191, 1219.05322, -0.63510, 0.00000, 0.00000, 180.00000); 
+CreateDynamicObject(2172, -246.54080, 1219.05273, -0.63510, 0.00000, 0.00000, 180.00000); 
+CreateDynamicObject(2172, -244.58160, 1219.04956, -0.63510, 0.00000, 0.00000, 180.00000); 
+CreateDynamicObject(2172, -248.49220, 1219.05518, -0.63510, 0.00000, 0.00000, 180.00000); 
+CreateDynamicObject(1671, -243.00395, 1220.13831, -0.17130, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(1671, -247.18814, 1220.14246, -0.17130, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(1671, -245.14339, 1220.15332, -0.17130, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(1671, -248.72820, 1220.14648, -0.17130, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(2256, -257.41550, 1219.25037, 1.42990, 0.00000, 0.00000, 90.00000); 
+CreateDynamicObject(2258, -253.27640, 1221.73425, 1.45680, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(1736, -252.07260, 1209.56384, 1.59150, 0.00000, 0.00000, 180.00000); 
+CreateDynamicObject(19358, -256.14310, 1215.49780, 1.08020, 0.00000, 0.00000, 90.00000); 
+CreateDynamicObject(19358, -251.51010, 1210.79980, 1.08020, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(19358, -252.81320, 1209.17334, 1.08020, 0.00000, 0.00000, 90.00000); 
+CreateDynamicObject(19388, -253.11360, 1215.50085, 1.08020, 0.00000, 0.00000, 90.00000); 
+CreateDynamicObject(1491, -253.89230, 1215.51318, -0.63360, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(2165, -254.92310, 1211.11389, -0.63374, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(2308, -256.95590, 1213.92725, -0.63380, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(2309, -256.07428, 1213.60168, -0.63352, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(2309, -254.01688, 1212.30530, -0.63260, 0.00000, 0.00000, 180.00000); 
+CreateDynamicObject(2309, -254.69814, 1212.30212, -0.63260, 0.00000, 0.00000, 180.00000); 
+CreateDynamicObject(1714, -254.26961, 1210.07104, -0.63290, 0.00000, 0.00000, 180.00000); 
+CreateDynamicObject(2258, -257.42871, 1212.09558, 1.69830, 0.00000, 0.00000, 90.00000); 
+CreateDynamicObject(2261, -253.22340, 1209.73816, 1.34920, 0.00000, 0.00000, 180.00000); 
+CreateDynamicObject(2262, -252.09370, 1213.35583, 0.91640, 0.00000, 0.00000, -90.00000); 
+CreateDynamicObject(2251, -257.19000, 1213.88000, 1.01960, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(2253, -251.84669, 1215.24707, -0.35250, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(2001, -242.37857, 1213.68030, -0.63510, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(2001, -242.28206, 1217.06885, -0.63510, 0.00000, 0.00000, 0.00000); 
+CreateDynamicObject(1702, -242.32291, 1212.58289, -0.63460, 0.00000, 0.00000, -90.00000); 
+CreateDynamicObject(1702, -243.08299, 1209.83435, -0.63460, 0.00000, 0.00000, 180.00000); 
+CreateDynamicObject(1702, -248.21300, 1209.81299, -0.63460, 0.00000, 0.00000, 180.00000); 
+CreateDynamicObject(1702, -250.88840, 1210.41956, -0.63460, 0.00000, 0.00000, 90.00000); 
+CreateDynamicObject(19173, -255.40930, 1215.40186, 1.51690, 0.00000, 0.00000, 0.00000);
+                         
+  // ������� ������ (���� 159 - ������� ������)
+farmer_actor = CreateActor(159, 289.7485, 1142.2886, 8.5859, 84.3263); 
+SetActorInvulnerable(farmer_actor, true);
+
+// 3D ����� ��� ������� (Z ���� ����, ����� �� � ������ ���)
+farmer_label = Create3DTextLabel("{FFFF00}������\n{FFFFFF}������� ALT", 0xFFFFFFFF, 289.7485, 1142.2886, 9.7, 10.0, 0, 0);
+
+// ������� ��������� (���� �� ������)
+TD_FarmerJob = TextDrawCreate(320.0, 400.0, "Start Work");
+TextDrawAlignment(TD_FarmerJob, 2);
+TextDrawBackgroundColor(TD_FarmerJob, 255);
+TextDrawFont(TD_FarmerJob, 1);
+TextDrawLetterSize(TD_FarmerJob, 0.5, 2.0);
+TextDrawColor(TD_FarmerJob, -1);
+TextDrawSetOutline(TD_FarmerJob, 1);
+TextDrawSetSelectable(TD_FarmerJob, true);             
+// 3D ����� � �������
+
+// 3D ����� �� ����� ����� ����
+Create3DTextLabel("{FFFF00}������� ALT\n{FFFFFF}����� ������� ����", 0xFFFFFFFF, 254.5409, 1143.1442, 11.8, 15.0, 0, 0);
+
+// 3D ����� �� ����� ������ (�����)
+Create3DTextLabel("{FFFF00}������� ALT\n{FFFFFF}����� �������� ����", 0xFFFFFFFF, 313.7774, 1153.2459, 9.2, 15.0, 0, 0);       
+// ������� ���� (ID: 864) �� ����������� �� ���������
+CreateObject(864, 254.6625, 1142.9830, 10.1667, 0.0, 0.0, 0.0);
+CreateObject(864, 255.2505, 1151.6743, 9.4343, 0.0, 0.0, 0.0);
+CreateObject(864, 260.4901, 1137.0140, 9.6414, 0.0, 0.0, 0.0);
+CreateObject(864, 246.5328, 1130.4735, 9.9757, 0.0, 0.0, 0.0);
+CreateObject(864, 237.9806, 1136.3586, 10.6557, 0.0, 0.0, 0.0);
+CreateObject(864, 232.1450, 1144.5152, 11.5875, 0.0, 0.0, 0.0);
+CreateObject(864, 224.7555, 1135.4998, 11.8794, 0.0, 0.0, 0.0);    
+
+  // ����� ����� �� �����
+  shop_enter = CreateDynamicPickup(19130, 23, 88.0723, 1172.6972, 18.6565);
+
+// ��������� ��� �����: -1 (��� ����������� ����) � 17 (���� �������� ��������)
+shop_exit = CreateDynamicPickup(19130, 23, -25.9860, -187.3712, 1003.5468, -1, 17);
+
+   SetTimer("SendRandomMessage", MAX_TEXT_TIMES * 60 * 1000, true);
+
+
+// ������� ����� ������ "i" �� �����
+CreatePickup(1239, 23, -28.310651, -185.101257, 1003.546875, -1);
+//��������
+CreateObject(7474,1129.816,-1395.289,2999.969,0.000,0.000,90.000,50000.000);
+CreateObject(14596,1153.619,-1305.396,3004.923,0.000,0.000,90.000,50000.000);
+CreateObject(8661,1147.438,-1322.836,3011.567,0.000,0.000,90.000,50000.000);
+CreateObject(8661,1147.438,-1322.836,3005.670,0.000,0.000,90.000,50000.000);
+CreateObject(2754,1156.286,-1321.870,3000.879,0.000,0.000,0.000,50000.000);
+CreateObject(2811,1156.082,-1331.768,3000.040,0.000,0.000,0.000,50000.000);
+CreateObject(2811,1155.993,-1320.838,3000.040,0.000,0.000,0.000,50000.000);
+CreateObject(630,1153.750,-1328.547,3006.876,0.000,0.000,0.000,50000.000);
+CreateObject(630,1153.717,-1323.699,3006.876,0.000,0.000,0.000,50000.000);
+CreateObject(18075,1149.955,-1331.486,3003.531,0.000,0.000,0.000,50000.000);
+CreateObject(2315,1154.669,-1319.735,3000.040,0.000,0.000,90.000,50000.000);
+CreateObject(1753,1156.498,-1332.709,3000.040,0.000,0.000,270.000,50000.000);
+CreateObject(2558,1156.724,-1333.195,3001.350,0.000,0.000,270.296,50000.000);
+CreateObject(2315,1154.682,-1334.231,3000.040,0.000,0.000,90.000,50000.000);
+CreateObject(18075,1149.955,-1319.058,3003.531,0.000,0.000,0.000,50000.000);
+CreateObject(19325,1154.078,-1326.131,3009.585,90.000,0.000,0.000,50000.000);
+CreateObject(2558,1156.779,-1318.155,3001.339,0.000,0.000,269.994,50000.000); 
+CreateObject(630,1153.698,-1333.252,3006.876,0.000,0.000,0.000,50000.000);
+CreateObject(1753,1156.499,-1317.864,3000.040,0.000,0.000,269.989,50000.000);
+CreateObject(19279,1144.249,-1326.243,3002.930,14.996,179.994,270.000,50000.000);
+CreateObject(630,1153.647,-1318.987,3006.876,0.000,0.000,0.000,50000.000);
+CreateObject(2152,1143.900,-1326.447,3000.040,0.000,0.000,90.000,50000.000);
+CreateObject(19325,1154.078,-1330.874,3009.585,90.000,0.000,0.000,50000.000);
+CreateObject(2152,1143.900,-1325.075,3000.040,0.000,0.000,90.000,50000.000);
+CreateObject(995,1144.042,-1325.715,3003.295,270.000,0.000,90.000,50000.000);
+CreateObject(2152,1143.900,-1327.819,3000.040,0.000,0.000,90.000,50000.000);
+CreateObject(19461,1143.751,-1326.269,2999.332,0.000,0.000,0.000,50000.000);
+CreateObject(19325,1154.078,-1321.281,3009.585,90.000,0.000,0.000,50000.000);
+CreateObject(2152,1143.900,-1323.703,3000.040,0.000,0.000,90.000,50000.000);
+CreateObject(2152,1143.900,-1329.190,3000.040,0.000,0.000,90.000,50000.000);
+CreateObject(2523,1144.738,-1327.340,3005.851,0.000,0.000,270.000,50000.000);
+CreateObject(2688,1154.135,-1336.442,3001.841,0.000,0.000,270.000,50000.000);
+CreateObject(2685,1154.094,-1316.312,3001.581,0.000,0.000,270.000,50000.000);
+CreateObject(18075,1149.969,-1335.795,3003.549,0.000,0.000,180.000,50000.000);
+CreateObject(3808,1145.676,-1324.886,3007.663,0.000,0.000,0.000,50000.000);
+CreateObject(18075,1149.955,-1331.486,3009.343,0.000,0.000,0.000,50000.000);
+CreateObject(2163,1145.133,-1320.221,3000.948,0.000,0.000,225.000,50000.000);
+CreateObject(2152,1143.900,-1322.330,3000.040,0.000,0.000,90.000,50000.000);
+CreateObject(2152,1143.900,-1330.561,3000.040,0.000,0.000,90.000,50000.000);
+CreateObject(995,1144.042,-1330.376,3003.295,270.000,0.000,90.000,50000.000);
+CreateObject(2685,1145.194,-1324.563,3007.381,0.000,0.000,270.000,50000.000);
+CreateObject(2684,1144.080,-1321.507,3001.854,0.000,0.000,0.000,50000.000);
+CreateObject(2686,1154.075,-1315.532,3001.579,0.000,0.000,270.000,50000.000);
+CreateObject(1796,1143.369,-1327.451,3005.680,0.000,0.000,179.994,50000.000);
+CreateObject(2576,1143.807,-1320.676,3000.040,0.000,0.000,179.994,50000.000);
+CreateObject(2686,1145.658,-1321.789,3007.765,0.000,0.000,90.000,50000.000);
+CreateObject(1671,1142.211,-1327.808,3000.500,0.000,0.000,93.999,50000.000);
+CreateObject(1796,1143.181,-1324.961,3005.680,0.000,0.000,0.000,50000.000);
+CreateObject(2187,1144.708,-1318.834,3000.040,0.000,0.000,270.000,50000.000);
+CreateObject(18075,1149.955,-1319.058,3009.343,0.000,0.000,0.000,50000.000); 
+CreateObject(2009,1142.133,-1321.982,3000.040,0.000,0.000,270.000,50000.000);
+CreateObject(1671,1141.773,-1322.897,3000.500,0.000,0.000,93.999,50000.000);
+CreateObject(2164,1145.356,-1317.029,3000.040,0.000,0.000,270.000,50000.000);
+CreateObject(19325,1154.078,-1335.627,3009.585,90.000,0.000,0.000,50000.000);
+CreateObject(2685,1145.187,-1333.961,3007.381,0.000,0.000,269.989,50000.000);
+CreateObject(19325,1154.078,-1316.600,3009.585,90.000,0.000,0.000,50000.000);
+CreateObject(3808,1145.654,-1334.501,3007.650,0.000,0.000,0.000,50000.000);
+CreateObject(2340,1142.036,-1330.500,3005.851,0.000,0.000,179.994,50000.000);
+CreateObject(2340,1142.108,-1321.938,3005.851,0.000,0.000,0.000,50000.000);
+CreateObject(3808,1145.600,-1334.551,3007.686,0.000,0.000,0.000,50000.000);
+CreateObject(2523,1144.739,-1317.575,3005.851,0.000,0.000,270.000,50000.000);
+CreateObject(1796,1140.982,-1327.451,3005.680,0.000,0.000,179.994,50000.000);
+CreateObject(2340,1142.089,-1331.680,3005.851,0.000,0.000,0.000,50000.000);
+CreateObject(2340,1142.071,-1320.752,3005.851,0.000,0.000,179.994,50000.000);
+CreateObject(1796,1140.754,-1324.961,3005.680,0.000,0.000,0.000,50000.000);
+CreateObject(2611,1140.691,-1330.985,3002.183,0.000,0.000,179.994,50000.000);
+CreateObject(1997,1142.724,-1334.752,3000.040,0.000,0.000,86.995,50000.000);
+CreateObject(2009,1152.708,-1313.552,3005.851,0.000,0.000,90.000,50000.000);
+CreateObject(2634,1150.962,-1332.899,3013.147,0.000,0.000,180.000,50000.000);
+CreateObject(1796,1143.181,-1334.694,3005.680,0.000,0.000,0.000,50000.000);
+CreateObject(3089,1145.612,-1314.733,3001.155,0.000,0.000,11.019,50000.000);
+CreateObject(2811,1153.653,-1312.307,3000.040,0.000,0.000,0.000,50000.000);
+CreateObject(1796,1143.369,-1317.685,3005.680,0.000,0.000,179.994,50000.000);
+CreateObject(941,1150.083,-1317.928,3012.118,0.000,0.000,0.000,50000.000);
+CreateObject(2811,1153.303,-1339.977,3005.863,0.000,0.000,0.000,50000.000);
+CreateObject(2523,1144.738,-1336.834,3005.851,0.000,0.000,270.000,50000.000);
+CreateObject(18756,1151.612,-1340.734,3001.993,0.000,0.000,87.083,50000.000);
+CreateObject(1808,1151.663,-1312.062,3000.040,0.000,0.000,0.000,50000.000);
+CreateObject(1808,1138.452,-1327.144,3000.040,0.000,0.000,90.000,50000.000);
+CreateObject(2140,1144.911,-1313.917,3000.040,0.000,0.000,270.000,50000.000);
+CreateObject(2340,1139.625,-1330.489,3005.851,0.000,0.000,179.994,50000.000);
+CreateObject(3808,1145.660,-1315.107,3007.650,0.000,0.000,0.000,50000.000);
+CreateObject(18757,1148.132,-1340.734,3001.989,0.000,0.000,93.692,50000.000);
+CreateObject(2340,1139.637,-1321.912,3005.851,0.000,0.000,0.000,50000.000);
+CreateObject(2161,1138.244,-1324.635,3001.394,0.000,0.000,90.000,50000.000);
+CreateObject(1523,1139.031,-1321.306,3000.009,0.000,0.000,0.000,50000.000);
+CreateObject(1796,1143.369,-1337.070,3005.680,0.000,0.000,179.994,50000.000);
+CreateObject(2146,1143.085,-1329.118,3012.129,0.000,0.000,0.000,50000.000);
+CreateObject(1569,1138.231,-1329.220,3000.040,0.000,0.000,90.000,50000.000);
+CreateObject(1369,1146.649,-1340.403,3000.662,0.000,0.000,179.994,50000.000);
+CreateObject(2340,1139.638,-1331.682,3005.851,0.000,0.000,0.000,50000.000);
+CreateObject(2340,1139.679,-1320.753,3005.851,0.000,0.000,179.994,50000.000);
+CreateObject(2685,1145.196,-1314.696,3007.381,0.000,0.000,269.989,50000.000);
+CreateObject(2811,1146.377,-1312.437,3000.040,0.000,0.000,0.000,50000.000);
+CreateObject(1796,1138.529,-1327.451,3005.680,0.000,0.000,179.994,50000.000);
+CreateObject(1796,1143.181,-1315.321,3005.680,0.000,0.000,0.000,50000.000);
+CreateObject(1796,1140.754,-1334.694,3005.680,0.000,0.000,0.000,50000.000);
+CreateObject(1796,1140.982,-1317.685,3005.680,0.000,0.000,179.994,50000.000);
+CreateObject(18756,1151.612,-1340.734,3007.806,0.000,0.000,87.083,50000.000);
+CreateObject(1796,1138.274,-1324.961,3005.680,0.000,0.000,0.000,50000.000);
+CreateObject(1498,1142.451,-1321.821,3011.643,0.000,0.000,270.000,50000.000);
+CreateObject(2137,1144.909,-1312.934,3000.040,0.000,0.000,270.000,50000.000);
+CreateObject(2688,1151.986,-1311.847,3007.567,0.000,0.000,0.000,50000.000);
+CreateObject(16101,1154.140,-1328.203,3017.191,0.000,179.994,0.000,50000.000);
+CreateObject(16101,1154.139,-1324.078,3017.191,0.000,179.994,0.000,50000.000);
+CreateObject(16101,1154.142,-1328.823,3017.191,0.000,179.994,0.000,50000.000);
+CreateObject(2949,1151.435,-1314.016,3011.643,0.000,0.000,0.000,50000.000);
+CreateObject(16101,1154.142,-1323.351,3017.191,0.000,179.994,0.000,50000.000);
+CreateObject(1497,1142.500,-1332.594,3011.643,0.000,0.000,90.000,50000.000);
+CreateObject(18757,1148.131,-1340.733,3007.806,0.000,0.000,93.685,50000.000);
+CreateObject(2611,1137.625,-1321.056,3001.695,0.000,0.000,179.994,50000.000);
+CreateObject(2305,1144.908,-1311.973,3000.040,0.000,0.000,0.000,50000.000);
+CreateObject(18075,1140.644,-1333.758,3009.343,0.000,0.000,0.000,50000.000);
+CreateObject(1796,1140.982,-1337.070,3005.680,0.000,0.000,179.994,50000.000);
+CreateObject(18075,1140.644,-1318.700,3009.343,0.000,0.000,0.000,50000.000);
+CreateObject(1723,1139.567,-1316.426,3000.040,0.000,0.000,179.994,50000.000);
+CreateObject(2138,1143.926,-1311.973,3000.040,0.000,0.000,0.000,50000.000);
+CreateObject(18608,1145.008,-1327.303,3016.133,0.000,0.000,0.000,50000.000);
+CreateObject(16101,1154.136,-1332.949,3017.191,0.000,179.994,0.000,50000.000);
+CreateObject(1796,1140.754,-1315.321,3005.680,0.000,0.000,0.000,50000.000);
+CreateObject(2340,1137.137,-1330.507,3005.851,0.000,0.000,179.994,50000.000);
+CreateObject(2340,1137.157,-1321.934,3005.851,0.000,0.000,0.000,50000.000);
+CreateObject(18075,1141.019,-1314.177,3003.537,0.000,0.000,179.994,50000.000);
+CreateObject(16101,1154.138,-1333.575,3017.191,0.000,179.994,0.000,50000.000);
+CreateObject(16101,1154.143,-1319.230,3017.191,0.000,179.994,0.000,50000.000);
+CreateObject(2560,1136.826,-1328.390,3006.960,0.000,0.000,89.994,50000.000);
+CreateObject(2340,1137.167,-1331.677,3005.851,0.000,0.000,0.000,50000.000);
+CreateObject(2811,1142.074,-1340.167,3000.059,0.000,0.000,0.000,50000.000);
+CreateObject(2137,1142.927,-1311.972,3000.040,0.000,0.000,0.000,50000.000);
+CreateObject(16101,1154.140,-1318.671,3017.191,0.000,179.994,0.000,50000.000);
+CreateObject(1796,1138.529,-1317.685,3005.680,0.000,0.000,179.994,50000.000);
+CreateObject(1796,1138.274,-1334.695,3005.680,0.000,0.000,0.000,50000.000);
+CreateObject(2340,1137.160,-1320.744,3005.851,0.000,0.000,179.994,50000.000);
+CreateObject(18757,1149.892,-1344.583,3001.942,0.000,0.000,270.000,50000.000);
+CreateObject(18756,1150.928,-1344.536,3002.802,270.000,90.000,0.000,50000.000);
+CreateObject(2340,1142.074,-1340.134,3005.851,0.000,0.000,179.994,50000.000);
+CreateObject(2138,1141.953,-1311.971,3000.040,0.000,0.000,0.000,50000.000);
+CreateObject(955,1136.804,-1334.671,3000.433,0.000,0.000,90.000,50000.000);
+CreateObject(18757,1151.333,-1344.926,3013.554,0.000,0.000,270.000,50000.000);
+CreateObject(18757,1148.890,-1344.511,3002.852,90.000,179.994,90.000,50000.000);
+CreateObject(2340,1142.093,-1312.285,3005.851,0.000,0.000,0.000,50000.000);
+CreateObject(18756,1149.892,-1344.583,3001.942,0.000,0.000,270.000,50000.000);
+CreateObject(18755,1149.955,-1344.927,3013.554,0.000,0.000,270.000,50000.000);
+CreateObject(3089,1143.341,-1337.114,3012.856,0.000,0.000,0.000,50000.000);
+CreateObject(1796,1138.529,-1337.070,3005.680,0.000,0.000,179.994,50000.000);
+CreateObject(14823,1144.261,-1337.970,3012.925,0.000,0.000,0.000,50000.000);
+CreateObject(18756,1151.612,-1340.734,3013.568,0.000,0.000,87.083,50000.000);
+CreateObject(2140,1140.950,-1311.972,3000.040,0.000,0.000,0.000,50000.000);
+CreateObject(18756,1148.551,-1344.926,3013.554,0.000,0.000,270.000,50000.000);
+CreateObject(3089,1141.478,-1341.371,3001.186,0.000,0.000,180.098,50000.000);
+CreateObject(2560,1136.813,-1318.610,3007.020,0.000,0.000,89.994,50000.000);
+CreateObject(1796,1138.274,-1315.321,3005.680,0.000,0.000,0.000,50000.000);
+CreateObject(1567,1152.533,-1308.194,2994.228,0.000,0.000,90.000,50000.000);
+CreateObject(2167,1136.177,-1317.473,3001.015,0.000,0.000,90.000,50000.000);
+CreateObject(19355,1152.403,-1307.514,2995.978,0.000,0.000,0.000,50000.000);
+CreateObject(2315,1137.729,-1314.657,3000.040,0.000,0.000,0.000,50000.000);
+CreateObject(18757,1149.892,-1344.583,3007.774,0.000,0.000,270.000,50000.000);
+CreateObject(18756,1149.892,-1344.583,3007.774,0.000,0.000,270.000,50000.000);
+CreateObject(16101,1154.138,-1337.701,3017.191,0.000,179.994,0.000,50000.000);
+CreateObject(18757,1148.131,-1340.733,3013.568,0.000,0.000,93.685,50000.000);
+CreateObject(19454,1145.249,-1344.235,3003.643,0.000,90.000,0.000,50000.000);
+CreateObject(18756,1150.928,-1344.536,3008.665,269.989,90.000,0.000,50000.000);
+CreateObject(16101,1154.141,-1314.546,3017.191,0.000,179.994,0.000,50000.000);
+CreateObject(2340,1139.650,-1340.122,3005.851,0.000,0.000,179.994,50000.000);
+CreateObject(18757,1148.872,-1344.510,3008.708,90.000,179.994,90.000,50000.000);
+CreateObject(1533,1146.952,-1345.612,3000.039,0.000,0.000,270.000,50000.000);
+CreateObject(2340,1139.640,-1312.302,3005.851,0.000,0.000,0.000,50000.000);
+CreateObject(18608,1133.416,-1326.316,3004.435,0.000,0.000,90.000,50000.000);
+CreateObject(956,1136.787,-1338.880,3000.434,0.000,0.000,90.000,50000.000);
+CreateObject(2605,1154.874,-1347.273,3000.469,0.000,0.000,0.000,50000.000);
+CreateObject(1723,1137.527,-1312.882,3000.040,0.000,0.000,0.000,50000.000);
+CreateObject(2737,1136.335,-1314.381,3001.609,0.000,0.000,90.000,50000.000);
+CreateObject(1742,1159.392,-1346.693,3000.071,0.000,0.000,0.000,50000.000);
+CreateObject(3089,1138.497,-1341.369,3001.175,0.000,0.000,0.000,50000.000);
+CreateObject(2561,1136.821,-1338.130,3007.001,0.000,0.000,89.994,50000.000);
+CreateObject(2269,1157.804,-1347.210,3002.059,0.000,0.000,0.000,50000.000);
+CreateObject(2340,1137.197,-1340.139,3005.851,0.000,0.000,179.994,50000.000);
+CreateObject(19325,1143.835,-1345.834,3003.979,0.000,0.000,0.000,50000.000);
+CreateObject(2811,1160.869,-1347.170,3000.071,0.000,0.000,0.000,50000.000);
+CreateObject(2340,1137.160,-1312.308,3005.851,0.000,0.000,0.000,50000.000);
+CreateObject(1671,1145.805,-1347.370,3000.500,0.000,0.000,255.997,50000.000);
+CreateObject(18756,1148.551,-1344.564,3013.554,0.000,0.000,270.000,50000.000);
+CreateObject(18757,1151.333,-1344.564,3013.554,0.000,0.000,270.000,50000.000);
+CreateObject(18756,1150.928,-1344.536,3014.488,269.989,90.000,0.000,50000.000);
+CreateObject(18757,1148.872,-1344.510,3014.514,90.000,179.994,90.000,50000.000);
+CreateObject(1998,1145.505,-1348.192,3000.039,0.000,0.000,90.000,50000.000);
+CreateObject(2688,1143.719,-1348.426,3001.841,0.000,0.000,270.000,50000.000);
+CreateObject(1720,1156.781,-1350.348,3000.071,0.000,0.000,79.348,50000.000);
+CreateObject(2207,1158.078,-1350.541,3000.071,0.000,0.000,270.000,50000.000);
+CreateObject(2576,1161.316,-1349.975,3000.071,0.000,0.000,270.000,50000.000);
+CreateObject(18608,1154.645,-1351.531,3004.593,0.000,0.000,90.000,50000.000);
+CreateObject(19377,1158.808,-1351.487,3003.552,0.000,90.000,0.000,50000.000);
+CreateObject(1491,1153.532,-1352.234,3000.051,0.000,0.000,90.000,50000.000);
+CreateObject(16101,1153.375,-1350.685,2991.614,0.000,0.000,0.000,50000.000);
+CreateObject(1714,1160.455,-1351.507,3000.071,0.000,0.000,271.999,50000.000);
+CreateObject(1720,1156.696,-1352.312,3000.071,0.000,0.000,97.998,50000.000);
+CreateObject(2811,1152.910,-1353.168,3000.059,0.000,0.000,0.000,50000.000);
+CreateObject(16101,1153.365,-1352.274,2991.614,0.000,0.000,0.000,50000.000);
+CreateObject(18075,1137.245,-1348.810,3003.555,0.000,0.000,0.000,50000.000);
+CreateObject(1726,1149.408,-1354.495,3000.059,0.000,0.000,0.000,50000.000);
+CreateObject(2811,1148.667,-1354.511,3000.059,0.000,0.000,0.000,50000.000);
+CreateObject(2611,1145.470,-1353.994,3002.001,0.000,0.000,0.000,50000.000);
+CreateObject(1726,1145.983,-1354.535,3000.059,0.000,0.000,0.000,50000.000);
+CreateObject(2200,1155.931,-1356.269,3000.071,0.000,0.000,179.994,50000.000);
+CreateObject(2007,1159.504,-1355.777,3000.071,0.000,0.000,179.994,50000.000);
+CreateObject(2164,1158.072,-1356.253,3000.071,0.000,0.000,179.994,50000.000);
+CreateObject(2811,1160.801,-1355.836,3000.071,0.000,0.000,0.000,50000.000);
+CreateObject(1502,1143.831,-1355.307,3000.000,0.000,0.000,269.994,50000.000);
+CreateObject(1721,1152.134,-1356.937,3000.059,0.000,359.791,179.489,50000.000);
+CreateObject(1721,1151.165,-1356.966,3000.059,0.000,359.791,179.489,50000.000);
+CreateObject(1721,1149.236,-1357.039,3000.059,0.000,359.791,179.489,50000.000);
+CreateObject(18075,1137.252,-1353.121,3003.525,0.000,0.000,179.994,50000.000);
+CreateObject(16138,1143.767,-1344.061,2976.749,314.994,270.000,0.000,50000.000);
+CreateObject(2173,1152.133,-1358.121,3000.059,0.000,0.000,179.994,50000.000);
+CreateObject(16101,1143.735,-1355.288,2991.810,0.000,0.000,0.000,50000.000);
+CreateObject(2173,1149.377,-1358.104,3000.059,0.000,0.000,179.994,50000.000);
+CreateObject(16138,1142.268,-1344.061,2976.749,314.994,270.000,0.000,50000.000);
+CreateObject(1721,1152.218,-1358.797,3000.059,0.000,359.791,177.675,50000.000);
+CreateObject(1721,1151.220,-1358.788,3000.059,0.000,359.791,179.490,50000.000);
+CreateObject(16138,1140.771,-1344.062,2976.749,314.994,270.000,0.000,50000.000);
+CreateObject(1721,1149.534,-1358.788,3000.059,0.000,0.000,178.868,50000.000);
+CreateObject(19377,1149.208,-1358.745,3003.576,0.000,90.000,0.000,50000.000);
+CreateObject(1721,1148.436,-1358.786,3000.059,0.000,359.791,181.676,50000.000);
+CreateObject(16138,1139.272,-1344.062,2976.749,314.994,270.000,0.000,50000.000);
+CreateObject(1502,1143.831,-1358.352,3000.000,0.000,0.000,90.000,50000.000);
+CreateObject(2173,1152.088,-1360.037,3000.059,0.000,0.000,179.994,50000.000);
+CreateObject(2173,1149.420,-1360.021,3000.059,0.000,0.000,179.994,50000.000);
+CreateObject(16138,1137.772,-1344.061,2976.749,314.994,270.000,0.000,50000.000);
+CreateObject(2811,1144.482,-1359.077,3000.059,0.000,0.000,0.000,50000.000);
+CreateObject(3808,1143.681,-1358.896,3001.967,0.000,0.000,180.000,50000.000);
+CreateObject(16138,1146.477,-1349.222,2976.749,314.994,270.000,90.000,50000.000);
+CreateObject(1721,1152.018,-1360.792,3000.059,0.000,0.000,176.751,50000.000);
+CreateObject(1721,1151.016,-1360.765,3000.059,0.000,0.000,182.852,50000.000);
+CreateObject(1721,1149.428,-1360.749,3000.059,0.000,0.000,180.354,50000.000);
+CreateObject(16101,1143.737,-1358.385,2991.816,0.000,0.000,0.000,50000.000);
+CreateObject(1721,1148.404,-1360.714,3000.059,0.000,0.000,178.871,50000.000);
+CreateObject(18075,1148.641,-1361.031,3003.458,0.000,0.000,179.994,50000.000);
+CreateObject(16138,1146.477,-1350.721,2976.749,314.994,270.000,90.000,50000.000);
+CreateObject(2173,1152.092,-1361.931,3000.059,0.000,0.000,180.000,50000.000);
+CreateObject(2173,1149.413,-1361.931,3000.059,0.000,0.000,179.994,50000.000);
+CreateObject(2164,1144.005,-1361.017,3000.059,0.000,0.000,90.000,50000.000);
+CreateObject(16138,1146.477,-1352.220,2976.749,314.994,270.000,90.000,50000.000);
+CreateObject(19466,1142.152,-1362.008,3001.805,0.000,0.000,90.000,50000.000);
+CreateObject(2163,1143.995,-1362.794,3000.059,0.000,0.000,90.000,50000.000);
+CreateObject(2686,1140.322,-1361.859,3001.886,0.000,0.000,179.994,50000.000);
+CreateObject(2685,1140.149,-1361.922,3001.582,0.000,0.000,179.994,50000.000);
+CreateObject(14532,1143.182,-1362.952,3001.041,0.000,0.000,129.995,50000.000);
+CreateObject(2184,1151.285,-1364.384,3000.059,0.000,0.000,179.994,50000.000);
+CreateObject(2685,1140.226,-1362.318,3001.581,0.000,0.000,0.000,50000.000);
+CreateObject(2811,1144.486,-1363.956,3000.059,0.000,0.000,0.000,50000.000);
+CreateObject(1500,1138.143,-1362.108,3000.040,0.000,0.000,0.000,50000.000);
+CreateObject(3808,1137.500,-1361.852,3001.815,0.000,0.000,90.000,50000.000);
+CreateObject(16101,1139.708,-1361.931,2991.590,0.000,0.000,0.000,50000.000);
+CreateObject(16101,1138.102,-1361.931,2991.590,0.000,0.000,0.000,50000.000);
+CreateObject(2132,1136.436,-1362.771,3000.059,0.000,0.000,0.000,50000.000);
+CreateObject(1714,1150.138,-1366.469,3000.059,0.000,0.000,182.000,50000.000);
+CreateObject(2141,1135.441,-1362.757,3000.059,0.000,0.000,0.000,50000.000);
+CreateObject(1997,1140.611,-1365.786,3000.059,0.000,0.000,270.000,50000.000);
+CreateObject(3519,1141.199,-1365.969,3003.529,0.000,0.000,90.000,50000.000);
+CreateObject(2141,1134.701,-1363.492,3000.059,0.000,0.000,90.000,50000.000);
+CreateObject(2737,1150.060,-1367.851,3001.812,0.000,0.000,180.000,50000.000);
+CreateObject(2615,1147.378,-1367.811,3002.033,0.000,0.000,180.000,50000.000);
+CreateObject(2737,1146.986,-1367.850,3001.812,0.000,0.000,179.994,50000.000);
+CreateObject(19377,1149.209,-1368.379,3003.576,0.000,90.000,0.000,50000.000);
+CreateObject(2343,1140.186,-1366.883,3000.634,0.000,0.000,45.999,50000.000);
+CreateObject(3519,1136.611,-1365.969,3003.492,0.000,0.000,90.000,50000.000);
+CreateObject(19377,1138.479,-1367.086,3003.644,0.000,90.000,0.000,50000.000);
+CreateObject(2419,1142.684,-1368.684,3000.059,0.000,0.000,179.994,50000.000);
+CreateObject(2418,1140.539,-1368.702,3000.059,0.000,0.000,179.994,50000.000);
+CreateObject(3386,1134.715,-1366.920,3000.059,0.000,0.000,186.769,50000.000);
+CreateObject(3386,1135.432,-1368.072,3000.059,0.000,0.000,320.982,50000.000);
+CreateObject(3386,1136.559,-1368.631,3000.059,0.000,0.000,256.907,50000.000);
+CreateObject(14892,1160.477,-1375.373,2999.248,0.000,0.000,90.000,50000.000);
+SetObjectMaterial(CreateObject(19379,1152.017,-1325.190,2999.954,0.000,90.000,0.000,50000.000), 0, 16640, "a51", "ws_stationfloor", 0);
+SetObjectMaterial(CreateObject(19458,1156.247,-1326.273,3001.780,0.000,0.000,0.000,50000.000), 0, 10763, "airport1_sfse", "ws_airportdoors1", 0);
+SetObjectMaterial(CreateObject(19375,1152.014,-1328.473,3003.607,0.000,90.000,0.000,50000.000), 0, 14668, "711c", "gun_ceiling1128", 0);
+SetObjectMaterial(CreateObject(19379,1152.017,-1325.190,3005.765,0.000,90.000,0.000,50000.000), 0, 4101, "stapl", "sl_laexpowall1", 0);
+SetObjectMaterial(CreateObject(19434,1156.788,-1331.596,3001.780,0.000,0.000,44.989,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19434,1156.788,-1320.953,3001.780,0.000,0.000,314.994,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19453,1154.224,-1326.279,3007.597,0.000,0.000,0.000,50000.000), 0, 15041, "bigsfsave", "ah_utilbor1", 0);
+SetObjectMaterial(CreateObject(1560,1157.225,-1319.986,3002.820,0.000,90.000,90.000,50000.000), 2, 11150, "ab_acc_control", "ws_shipmetal5", 0);
+SetObjectMaterial(CreateObject(19375,1152.014,-1318.841,3003.607,0.000,90.000,0.000,50000.000), 0, 14668, "711c", "gun_ceiling1128", 0);
+SetObjectMaterial(CreateObject(19361,1157.351,-1333.798,3001.780,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19361,1157.351,-1318.745,3001.780,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19379,1152.017,-1334.824,2999.954,0.000,90.000,0.000,50000.000), 0, 16640, "a51", "ws_stationfloor", 0);
+SetObjectMaterial(CreateObject(19375,1152.014,-1328.473,3009.436,0.000,90.000,0.000,50000.000), 0, 14668, "711c", "gun_ceiling1128", 0);
+SetObjectMaterial(CreateObject(19361,1155.748,-1335.491,3001.780,0.000,0.000,90.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(1499,1145.437,-1326.958,3005.832,0.000,0.000,90.000,50000.000), 1, 1730, "cj_furniture", "CJ_WOOD5", 0);
+SetObjectMaterial(CreateObject(1560,1157.225,-1335.032,3002.820,0.000,90.000,90.000,50000.000), 2, 11150, "ab_acc_control", "ws_shipmetal5", 0);
+SetObjectMaterial(CreateObject(19361,1155.748,-1317.052,3001.780,0.000,0.000,90.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19379,1152.017,-1334.824,3005.765,0.000,90.000,0.000,50000.000), 0, 4101, "stapl", "sl_laexpowall1", 0);
+SetObjectMaterial(CreateObject(19434,1145.139,-1331.683,3001.780,0.000,0.000,44.978,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19434,1145.140,-1320.832,3001.780,0.000,0.000,314.994,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19434,1145.681,-1332.993,3001.780,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19390,1145.514,-1326.219,3007.597,0.000,0.000,0.000,50000.000), 0, 15041, "bigsfsave", "ah_utilbor1", 0);
+SetObjectMaterial(CreateObject(19440,1144.910,-1320.600,3001.780,0.000,0.000,314.994,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19397,1145.336,-1326.219,3007.601,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19361,1145.514,-1329.427,3007.597,0.000,0.000,0.000,50000.000), 0, 15041, "bigsfsave", "ah_utilbor1", 0);
+SetObjectMaterial(CreateObject(19361,1145.514,-1323.009,3007.597,0.000,0.000,0.000,50000.000), 0, 15041, "bigsfsave", "ah_utilbor1", 0);
+SetObjectMaterial(CreateObject(19369,1145.336,-1329.427,3007.601,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19361,1154.225,-1315.510,3001.780,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19361,1145.681,-1318.721,3001.780,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19379,1152.017,-1315.556,2999.954,0.000,90.000,0.000,50000.000), 0, 16640, "a51", "ws_stationfloor", 0);
+SetObjectMaterial(CreateObject(19369,1145.336,-1323.009,3007.601,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19367,1145.502,-1318.721,3001.780,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19375,1152.014,-1315.538,3003.619,0.000,90.000,0.000,50000.000), 0, 14668, "711c", "gun_ceiling1128", 0);
+SetObjectMaterial(CreateObject(19375,1152.014,-1318.841,3009.436,0.000,90.000,0.000,50000.000), 0, 14668, "711c", "gun_ceiling1128", 0);
+SetObjectMaterial(CreateObject(19453,1154.224,-1335.914,3007.597,0.000,0.000,0.000,50000.000), 0, 15041, "bigsfsave", "ah_utilbor1", 0);
+SetObjectMaterial(CreateObject(19361,1143.031,-1321.369,3001.780,0.000,0.000,90.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19367,1143.031,-1321.190,3001.780,0.000,0.000,90.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19379,1152.017,-1338.029,2999.942,0.000,90.000,0.000,50000.000), 0, 16640, "a51", "ws_stationfloor", 0);
+SetObjectMaterial(CreateObject(19453,1154.224,-1316.646,3007.597,0.000,0.000,0.000,50000.000), 0, 15041, "bigsfsave", "ah_utilbor1", 0);
+SetObjectMaterial(CreateObject(19379,1152.017,-1315.556,3005.765,0.000,90.000,0.000,50000.000), 0, 4101, "stapl", "sl_laexpowall1", 0);
+SetObjectMaterial(CreateObject(19375,1152.014,-1338.106,3003.607,0.000,90.000,0.000,50000.000), 0, 14668, "711c", "gun_ceiling1128", 0);
+SetObjectMaterial(CreateObject(19361,1145.514,-1332.638,3007.597,0.000,0.000,0.000,50000.000), 0, 15041, "bigsfsave", "ah_utilbor1", 0);
+SetObjectMaterial(CreateObject(19379,1141.515,-1328.400,2999.954,0.000,90.000,0.000,50000.000), 0, 16640, "a51", "ws_stationfloor", 0);
+SetObjectMaterial(CreateObject(19369,1145.336,-1332.638,3007.601,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19379,1147.332,-1325.190,3011.557,0.000,90.000,0.000,50000.000), 0, 18065, "ab_sfammumain", "gun_floor1", 0);
+SetObjectMaterial(CreateObject(19361,1145.515,-1319.798,3007.597,0.000,0.000,0.000,50000.000), 0, 15041, "bigsfsave", "ah_utilbor1", 0);
+SetObjectMaterial(CreateObject(19369,1145.336,-1319.798,3007.601,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19375,1141.514,-1328.473,3003.616,0.000,90.000,0.000,50000.000), 0, 14668, "711c", "gun_ceiling1128", 0);
+SetObjectMaterial(CreateObject(19379,1152.017,-1338.029,3005.777,0.000,90.000,0.000,50000.000), 0, 4101, "stapl", "sl_laexpowall1", 0);
+SetObjectMaterial(CreateObject(19379,1141.515,-1328.400,3005.765,0.000,90.000,0.000,50000.000), 0, 4101, "stapl", "sl_laexpowall1", 0);
+SetObjectMaterial(CreateObject(1499,1145.436,-1317.329,3005.832,0.000,0.000,90.000,50000.000), 1, 1730, "cj_furniture", "CJ_WOOD5", 0);
+SetObjectMaterial(CreateObject(19390,1145.681,-1315.509,3001.780,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19395,1145.502,-1315.509,3001.780,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19375,1152.014,-1315.538,3009.417,0.000,90.000,0.000,50000.000), 0, 14668, "711c", "gun_ceiling1128", 0);
+SetObjectMaterial(CreateObject(1499,1145.439,-1336.588,3005.832,0.000,0.000,90.000,50000.000), 1, 1730, "cj_furniture", "CJ_WOOD5", 0);
+SetObjectMaterial(CreateObject(19456,1147.242,-1325.774,3013.375,0.000,0.000,0.000,50000.000), 0, 14881, "gf5", "mp_jail_wall", 0);
+SetObjectMaterial(CreateObject(19453,1154.224,-1340.247,3001.780,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19456,1154.083,-1332.921,3013.375,0.000,0.000,90.000,50000.000), 0, 14881, "gf5", "mp_jail_wall", 0);
+SetObjectMaterial(CreateObject(19390,1145.514,-1335.849,3007.597,0.000,0.000,0.000,50000.000), 0, 15041, "bigsfsave", "ah_utilbor1", 0);
+SetObjectMaterial(CreateObject(19397,1145.336,-1335.849,3007.601,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19361,1154.225,-1312.299,3001.780,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19379,1141.515,-1318.767,2999.954,0.000,90.000,0.000,50000.000), 0, 16640, "a51", "ws_stationfloor", 0);
+SetObjectMaterial(CreateObject(19390,1145.514,-1316.587,3007.597,0.000,0.000,0.000,50000.000), 0, 15041, "bigsfsave", "ah_utilbor1", 0);
+SetObjectMaterial(CreateObject(19397,1145.336,-1316.587,3007.601,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19375,1141.514,-1318.841,3003.619,0.000,90.000,0.000,50000.000), 0, 14668, "711c", "gun_ceiling1128", 0);
+SetObjectMaterial(CreateObject(19364,1148.277,-1331.742,3013.375,0.000,0.000,221.149,50000.000), 0, 14881, "gf5", "mp_jail_wall", 0);
+SetObjectMaterial(CreateObject(19375,1152.014,-1338.106,3009.436,0.000,90.000,0.000,50000.000), 0, 14668, "711c", "gun_ceiling1128", 0);
+SetObjectMaterial(CreateObject(19453,1139.815,-1331.142,3001.780,0.000,0.000,90.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19453,1140.948,-1333.720,3001.780,0.000,0.000,90.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19390,1139.820,-1321.369,3001.780,0.000,0.000,90.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19456,1154.083,-1318.628,3013.375,0.000,0.000,90.000,50000.000), 0, 14881, "gf5", "mp_jail_wall", 0);
+SetObjectMaterial(CreateObject(19395,1139.820,-1321.190,3001.780,0.000,0.000,90.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19361,1152.536,-1311.746,3001.780,0.000,0.000,90.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19375,1141.514,-1328.473,3009.436,0.000,90.000,0.000,50000.000), 0, 14668, "711c", "gun_ceiling1128", 0);
+SetObjectMaterial(CreateObject(19379,1147.332,-1334.824,3011.557,0.000,90.000,0.000,50000.000), 0, 18065, "ab_sfammumain", "gun_floor1", 0);
+SetObjectMaterial(CreateObject(19364,1148.277,-1319.808,3013.375,0.000,0.000,138.845,50000.000), 0, 14881, "gf5", "mp_jail_wall", 0);
+SetObjectMaterial(CreateObject(19379,1141.515,-1318.767,3005.765,0.000,90.000,0.000,50000.000), 0, 4101, "stapl", "sl_laexpowall1", 0);
+SetObjectMaterial(CreateObject(19461,1140.436,-1331.086,3007.601,0.000,0.000,90.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19453,1138.134,-1326.273,3001.780,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19461,1140.436,-1321.338,3007.601,0.000,0.000,90.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19375,1147.332,-1325.190,3015.214,0.000,90.000,0.000,50000.000), 0, 14708, "labig1int2", "ab_mottleGrey", 0);
+SetObjectMaterial(CreateObject(19361,1154.556,-1340.749,3007.597,0.000,0.000,90.000,50000.000), 0, 15041, "bigsfsave", "ah_utilbor1", 0);
+SetObjectMaterial(CreateObject(19361,1147.210,-1311.746,3001.780,0.000,0.000,90.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19361,1152.536,-1311.746,3007.597,0.000,0.000,90.000,50000.000), 0, 15041, "bigsfsave", "ah_utilbor1", 0);
+SetObjectMaterial(CreateObject(19361,1153.332,-1342.620,3001.780,0.000,0.000,90.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19456,1151.569,-1315.936,3013.375,0.000,0.000,0.000,50000.000), 0, 14881, "gf5", "mp_jail_wall", 0);
+SetObjectMaterial(CreateObject(19379,1147.332,-1315.556,3011.557,0.000,90.000,0.000,50000.000), 0, 18065, "ab_sfammumain", "gun_floor1", 0);
+SetObjectMaterial(CreateObject(19361,1145.514,-1339.059,3007.597,0.000,0.000,0.000,50000.000), 0, 15041, "bigsfsave", "ah_utilbor1", 0);
+SetObjectMaterial(CreateObject(19361,1144.156,-1339.800,3001.780,0.000,0.000,90.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(1499,1149.132,-1310.663,3000.021,0.000,0.000,0.000,50000.000), 1, 1730, "cj_furniture", "CJ_WOOD5", 0);
+SetObjectMaterial(CreateObject(19369,1145.336,-1339.059,3007.601,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19375,1141.514,-1318.841,3009.436,0.000,90.000,0.000,50000.000), 0, 14668, "711c", "gun_ceiling1128", 0);
+SetObjectMaterial(CreateObject(19361,1145.514,-1313.375,3007.597,0.000,0.000,0.000,50000.000), 0, 15041, "bigsfsave", "ah_utilbor1", 0);
+SetObjectMaterial(CreateObject(19369,1145.336,-1313.376,3007.601,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19379,1141.515,-1338.034,2999.954,0.000,90.000,0.000,50000.000), 0, 16640, "a51", "ws_stationfloor", 0);
+SetObjectMaterial(CreateObject(19456,1152.663,-1337.823,3013.375,0.000,0.000,0.000,50000.000), 0, 14881, "gf5", "mp_jail_wall", 0);
+SetObjectMaterial(CreateObject(19379,1147.332,-1338.029,3011.539,0.000,90.000,0.000,50000.000), 0, 18065, "ab_sfammumain", "gun_floor1", 0);
+SetObjectMaterial(CreateObject(19361,1145.681,-1341.323,3001.780,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19375,1141.514,-1338.106,3003.610,0.000,90.000,0.000,50000.000), 0, 14668, "711c", "gun_ceiling1128", 0);
+SetObjectMaterial(CreateObject(1499,1149.139,-1310.657,3005.838,0.000,0.000,0.000,50000.000), 1, 1730, "cj_furniture", "CJ_WOOD5", 0);
+SetObjectMaterial(CreateObject(19456,1142.409,-1322.498,3013.375,0.000,0.000,0.000,50000.000), 0, 14881, "gf5", "mp_jail_wall", 0);
+SetObjectMaterial(CreateObject(19361,1153.034,-1342.269,3007.597,0.000,0.000,0.000,50000.000), 0, 15041, "bigsfsave", "ah_utilbor1", 0);
+SetObjectMaterial(CreateObject(19361,1147.210,-1311.746,3007.597,0.000,0.000,90.000,50000.000), 0, 15041, "bigsfsave", "ah_utilbor1", 0);
+SetObjectMaterial(CreateObject(19379,1141.515,-1338.034,3005.765,0.000,90.000,0.000,50000.000), 0, 4101, "stapl", "sl_laexpowall1", 0);
+SetObjectMaterial(CreateObject(19390,1149.916,-1310.594,3007.597,0.000,0.000,90.000,50000.000), 0, 15041, "bigsfsave", "ah_utilbor1", 0);
+SetObjectMaterial(CreateObject(19361,1153.323,-1342.620,3007.597,0.000,0.000,90.000,50000.000), 0, 15041, "bigsfsave", "ah_utilbor1", 0);
+SetObjectMaterial(CreateObject(19456,1142.409,-1332.131,3013.375,0.000,0.000,0.000,50000.000), 0, 14881, "gf5", "mp_jail_wall", 0);
+SetObjectMaterial(CreateObject(19375,1147.332,-1334.824,3015.214,0.000,90.000,0.000,50000.000), 0, 14708, "labig1int2", "ab_mottleGrey", 0);
+SetObjectMaterial(CreateObject(19361,1146.551,-1342.620,3001.780,0.000,0.000,90.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19367,1136.609,-1321.190,3001.780,0.000,0.000,90.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19437,1146.508,-1337.032,3013.375,0.000,0.000,90.000,50000.000), 0, 14881, "gf5", "mp_jail_wall", 0);
+SetObjectMaterial(CreateObject(19361,1145.242,-1340.749,3007.597,0.000,0.000,90.000,50000.000), 0, 15041, "bigsfsave", "ah_utilbor1", 0);
+SetObjectMaterial(CreateObject(19357,1143.089,-1341.323,3001.792,0.000,0.000,90.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19461,1136.289,-1326.197,3007.601,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19361,1146.770,-1342.269,3007.597,0.000,0.000,0.000,50000.000), 0, 15041, "bigsfsave", "ah_utilbor1", 0);
+SetObjectMaterial(CreateObject(19357,1142.626,-1341.323,3001.792,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19357,1145.518,-1343.113,3001.805,0.000,0.000,90.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(1561,1136.399,-1326.392,3008.407,0.000,270.000,270.000,50000.000), 2, 11150, "ab_acc_control", "ws_shipmetal5", 0);
+SetObjectMaterial(CreateObject(1560,1136.400,-1326.375,3008.412,0.000,90.000,270.000,50000.000), 2, 11150, "ab_acc_control", "ws_shipmetal5", 0);
+SetObjectMaterial(CreateObject(19375,1141.514,-1338.106,3009.436,0.000,90.000,0.000,50000.000), 0, 14668, "711c", "gun_ceiling1128", 0);
+SetObjectMaterial(CreateObject(19393,1144.101,-1337.032,3013.375,0.000,0.000,90.000,50000.000), 0, 14881, "gf5", "mp_jail_wall", 0);
+SetObjectMaterial(CreateObject(19361,1146.559,-1342.620,3007.597,0.000,0.000,90.000,50000.000), 0, 15041, "bigsfsave", "ah_utilbor1", 0);
+SetObjectMaterial(CreateObject(19375,1147.332,-1315.556,3015.214,0.000,90.000,0.000,50000.000), 0, 14708, "labig1int2", "ab_mottleGrey", 0);
+SetObjectMaterial(CreateObject(19357,1144.149,-1342.847,3001.805,0.000,0.000,90.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19456,1145.047,-1314.715,3013.375,0.000,0.000,138.845,50000.000), 0, 14881, "gf5", "mp_jail_wall", 0);
+SetObjectMaterial(CreateObject(19453,1145.681,-1309.086,3001.780,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19357,1143.837,-1342.800,3001.805,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19459,1145.502,-1309.086,3001.780,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19357,1147.083,-1344.378,3001.805,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(1499,1149.104,-1311.055,3011.613,0.000,0.000,0.000,50000.000), 1, 1730, "cj_furniture", "CJ_WOOD5", 0);
+SetObjectMaterial(CreateObject(19375,1147.332,-1338.029,3015.201,0.000,90.000,0.000,50000.000), 0, 14708, "labig1int2", "ab_mottleGrey", 0);
+SetObjectMaterial(CreateObject(19459,1141.095,-1311.394,3001.780,0.000,0.000,90.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(1560,1136.284,-1335.538,3003.040,0.000,90.000,270.000,50000.000), 2, 11150, "ab_acc_control", "ws_shipmetal5", 0);
+SetObjectMaterial(CreateObject(19393,1149.879,-1311.061,3013.375,0.000,0.000,90.000,50000.000), 0, 14881, "gf5", "mp_jail_wall", 0);
+SetObjectMaterial(CreateObject(19459,1136.195,-1316.298,3001.780,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19437,1152.524,-1342.620,3013.375,0.000,0.000,90.000,50000.000), 0, 14881, "gf5", "mp_jail_wall", 0);
+SetObjectMaterial(CreateObject(19461,1140.436,-1340.726,3007.601,0.000,0.000,90.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19449,1139.639,-1341.342,3004.289,0.000,0.000,90.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19456,1147.228,-1341.772,3013.375,0.000,0.000,0.000,50000.000), 0, 14881, "gf5", "mp_jail_wall", 0);
+SetObjectMaterial(CreateObject(19461,1136.289,-1335.849,3007.601,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19461,1140.436,-1311.704,3007.601,0.000,0.000,90.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19446,1158.533,-1346.601,3001.805,0.000,0.000,90.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19453,1136.190,-1338.035,3001.780,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19461,1136.289,-1316.587,3007.601,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(1560,1136.391,-1336.103,3008.412,0.000,90.000,270.000,50000.000), 2, 11150, "ab_acc_control", "ws_shipmetal5", 0);
+SetObjectMaterial(CreateObject(1561,1136.390,-1336.117,3008.407,0.000,270.000,270.000,50000.000), 2, 11150, "ab_acc_control", "ws_shipmetal5", 0);
+SetObjectMaterial(CreateObject(1561,1136.401,-1316.610,3008.407,0.000,270.000,270.000,50000.000), 2, 11150, "ab_acc_control", "ws_shipmetal5", 0);
+SetObjectMaterial(CreateObject(19379,1141.515,-1309.133,2999.954,0.000,90.000,0.000,50000.000), 0, 16640, "a51", "ws_stationfloor", 0);
+SetObjectMaterial(CreateObject(1560,1136.401,-1316.595,3008.412,0.000,90.000,270.000,50000.000), 2, 11150, "ab_acc_control", "ws_shipmetal5", 0);
+SetObjectMaterial(CreateObject(19375,1141.514,-1309.207,3003.619,0.000,90.000,0.000,50000.000), 0, 14668, "711c", "gun_ceiling1128", 0);
+SetObjectMaterial(CreateObject(19437,1147.367,-1342.620,3013.375,0.000,0.000,90.000,50000.000), 0, 14881, "gf5", "mp_jail_wall", 0);
+SetObjectMaterial(CreateObject(19379,1141.515,-1309.133,3005.765,0.000,90.000,0.000,50000.000), 0, 4101, "stapl", "sl_laexpowall1", 0);
+SetObjectMaterial(CreateObject(19354,1153.650,-1348.277,3001.805,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19357,1153.471,-1348.278,3001.805,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19357,1143.837,-1346.011,2999.389,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19357,1137.349,-1341.323,3001.792,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19357,1147.083,-1347.590,3001.805,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19357,1143.837,-1346.011,3004.651,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19361,1135.823,-1339.800,3001.780,0.000,0.000,90.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19357,1136.882,-1341.323,3001.792,0.000,0.000,90.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19375,1141.514,-1309.207,3009.436,0.000,90.000,0.000,50000.000), 0, 14668, "711c", "gun_ceiling1128", 0);
+SetObjectMaterial(CreateObject(19454,1145.651,-1347.866,2999.953,0.000,90.000,0.049,50000.000), 0, 4101, "stapl", "sl_laexpowall1", 0);
+SetObjectMaterial(CreateObject(19449,1148.572,-1349.142,3001.805,0.000,0.000,90.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19430,1143.837,-1348.419,3001.805,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19357,1135.822,-1342.846,3001.805,0.000,0.000,90.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19376,1138.952,-1346.508,3003.588,0.000,90.000,90.000,50000.000), 0, 4101, "stapl", "sl_laexpowall1", 0);
+SetObjectMaterial(CreateObject(19387,1153.471,-1351.488,3001.805,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19384,1153.650,-1351.488,3001.805,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(1560,1136.302,-1344.642,3002.753,0.000,90.000,269.989,50000.000), 2, 11150, "ab_acc_control", "ws_shipmetal5", 0);
+SetObjectMaterial(CreateObject(19379,1158.808,-1351.487,2999.985,0.000,90.000,0.000,50000.000), 0, 9223, "newstuff_sfn", "carlot1_LAn", 0);
+SetObjectMaterial(CreateObject(19446,1161.500,-1351.493,3001.805,0.000,0.000,179.994,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19449,1136.178,-1347.612,3001.805,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19449,1148.572,-1353.803,3001.805,0.000,0.000,90.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19450,1148.603,-1353.841,3001.805,0.000,0.000,90.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19357,1153.471,-1354.700,3001.805,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19354,1153.650,-1354.700,3001.805,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(1560,1136.302,-1348.949,3002.753,0.000,90.000,269.989,50000.000), 2, 11150, "ab_acc_control", "ws_shipmetal5", 0);
+SetObjectMaterial(CreateObject(19376,1148.584,-1354.401,3003.588,0.000,90.000,90.000,50000.000), 0, 4101, "stapl", "sl_laexpowall1", 0);
+SetObjectMaterial(CreateObject(1560,1153.341,-1355.092,3003.302,0.000,179.994,90.000,50000.000), 2, 11150, "ab_acc_control", "ws_shipmetal5", 0);
+SetObjectMaterial(CreateObject(19431,1143.898,-1354.537,3001.805,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19430,1143.837,-1354.525,3001.805,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(1560,1153.342,-1356.590,3003.302,0.000,179.994,90.000,50000.000), 2, 11150, "ab_acc_control", "ws_shipmetal5", 0);
+SetObjectMaterial(CreateObject(19446,1158.533,-1356.384,3001.805,0.000,0.000,90.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(1560,1136.302,-1353.174,3002.753,0.000,90.000,269.989,50000.000), 2, 11150, "ab_acc_control", "ws_shipmetal5", 0);
+SetObjectMaterial(CreateObject(19358,1143.875,-1356.836,3004.290,0.000,179.994,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19357,1143.851,-1356.836,3004.292,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19450,1153.446,-1358.722,3001.805,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19379,1148.576,-1359.044,2999.973,0.000,90.000,90.000,50000.000), 0, 16640, "a51", "ws_stationfloor", 0);
+SetObjectMaterial(CreateObject(1560,1153.359,-1359.468,3003.302,0.000,179.994,90.000,50000.000), 2, 11150, "ab_acc_control", "ws_shipmetal5", 0);
+SetObjectMaterial(CreateObject(19376,1138.951,-1357.008,3003.588,0.000,90.000,90.000,50000.000), 0, 4101, "stapl", "sl_laexpowall1", 0);
+SetObjectMaterial(CreateObject(1560,1153.358,-1360.964,3003.302,0.000,179.994,90.000,50000.000), 2, 11150, "ab_acc_control", "ws_shipmetal5", 0);
+SetObjectMaterial(CreateObject(19449,1136.178,-1357.246,3001.805,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(1560,1136.302,-1357.415,3002.753,0.000,90.000,269.989,50000.000), 2, 11150, "ab_acc_control", "ws_shipmetal5", 0);
+SetObjectMaterial(CreateObject(19403,1142.152,-1362.008,3001.805,0.000,0.000,90.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(1560,1153.311,-1363.823,3003.302,0.000,179.994,90.000,50000.000), 2, 11150, "ab_acc_control", "ws_shipmetal5", 0);
+SetObjectMaterial(CreateObject(19405,1142.152,-1362.186,3001.805,0.000,0.000,90.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19450,1143.898,-1363.127,3001.805,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19449,1143.837,-1363.142,3001.805,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19387,1138.939,-1362.008,3001.805,0.000,0.000,90.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19389,1138.939,-1362.186,3001.805,0.000,0.000,90.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(1560,1153.314,-1365.313,3003.302,0.000,180.000,90.000,50000.000), 2, 11150, "ab_acc_control", "ws_shipmetal5", 0);
+SetObjectMaterial(CreateObject(19357,1135.728,-1362.009,3001.805,0.000,0.000,90.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19451,1132.518,-1362.186,3001.809,0.000,0.000,90.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19451,1143.812,-1366.767,3001.805,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19450,1148.603,-1368.007,3001.805,0.000,0.000,90.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19450,1153.446,-1368.353,3001.805,0.000,0.000,0.000,50000.000), 0, 14443, "ganghoos", "ab_wallPanel", 0);
+SetObjectMaterial(CreateObject(19379,1138.501,-1366.889,2999.973,0.000,90.000,0.000,50000.000), 0, 18065, "ab_sfammumain", "gun_floor2", 0);
+SetObjectMaterial(CreateObject(19379,1148.576,-1369.545,2999.973,0.000,90.000,90.000,50000.000), 0, 16640, "a51", "ws_stationfloor", 0);
+SetObjectMaterial(CreateObject(19451,1134.028,-1366.767,3001.805,0.000,0.000,0.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+SetObjectMaterial(CreateObject(19451,1138.916,-1369.425,3001.809,0.000,0.000,90.000,50000.000), 0, 18029, "genintintsmallrest", "GB_restaursmll08", 0);
+
+    
+    actorgb = CreateActor(71, 1143.3149, -1327.7413, 3001.0400, 271.0375);
+    SetActorInvulnerable(actorgb,true);
+   
+  
+// ������ ���� ������ (ID 5161) 24/7
+CreateDynamicObject(11431, 90.1200, 1171.5632, 19.1565, 0.0000, 0.0000, 84.3777); 
+
+// ������ �����, ����� ������� ������
+// ID 19353 � ����� ������ �����. ������� (��������� �����) � �������� ��� �����.
+CreateDynamicObject(19353, -25.9843, -187.8597, 1003.5468, 0.0, 0.0, 90.0); 
+
+// ��������
+CreateObject(19379, 2192.34814, -542.90063, 900.09900, 0.00000, 90.00000, 0.00000);
+ CreateObject(19379, 2192.34131, -552.50891, 900.09900, 0.00000, 90.00000, 0.00000); 
+CreateObject(2000, 1915.11218, -186.62204, 0.02327, 0.00000, 0.00000, 0.00000); 
+CreateObject(19445, 2187.18774, -552.50201, 901.90417, 0.00000, 0.00000, 0.00000);
+ CreateObject(19445, 2187.18774, -542.88202, 901.90417, 0.00000, 0.00000, 0.00000); 
+CreateObject(19445, 2197.48779, -552.50201, 901.90417, 0.00000, 0.00000, 0.00000); 
+CreateObject(19445, 2197.48779, -542.88202, 901.90417, 0.00000, 0.00000, 0.00000); 
+CreateObject(2412, 2191.73804, -556.64789, 900.18359, 0.00000, 0.00000, 0.00000); 
+CreateObject(2412, 2193.57788, -556.64789, 900.18359, 0.00000, 0.00000, 0.00000); 
+CreateObject(1984, 2191.90356, -550.71527, 900.18433, 0.00000, 0.00000, 270.00000);
+ CreateObject(1984, 2195.08276, -550.73523, 900.18433, 0.00000, 0.00000, 270.00000); 
+CreateObject(1811, 2187.84644, -552.07697, 900.78528, 0.00000, 0.00000, 156.00000); 
+CreateObject(1811, 2190.93018, -551.77240, 900.78528, 0.00000, 0.00000, 156.00000); 
+CreateObject(1811, 2194.02661, -551.84399, 900.78528, 0.00000, 0.00000, 156.00000); 
+CreateObject(1885, 2188.99194, -553.51282, 900.18677, 0.00000, 0.00000, 0.00000); 
+CreateObject(1885, 2191.97144, -553.48322, 900.18677, 0.00000, 0.00000, 0.00000); 
+CreateObject(1885, 2195.20361, -553.45154, 900.18677, 0.00000, 0.00000, 0.00000); 
+CreateObject(1843, 2187.71069, -546.48920, 900.18372, 0.00000, 0.00000, 90.00000); 
+CreateObject(1844, 2187.70752, -543.50116, 900.18561, 0.00000, 0.00000, 90.00000); 
+CreateObject(1849, 2190.86401, -545.23138, 900.18433, 0.00000, 0.00000, 270.00000); 
+CreateObject(1884, 2194.25195, -546.23596, 900.18530, 0.00000, 0.00000, 270.00000); 
+CreateObject(18874, 2191.56836, -547.45959, 900.94092, 0.00000, 0.00000, -244.00000); 
+CreateObject(1849, 2191.60669, -545.23932, 900.18433, 0.00000, 0.00000, 90.00000); 
+CreateObject(18873, 2191.57178, -547.15808, 900.94092, 0.00000, 0.00000, -244.00000); 
+CreateObject(18872, 2191.55591, -546.84155, 900.94098, 0.00000, 0.00000, -236.00000); 
+CreateObject(18871, 2191.58423, -546.51489, 900.94141, 0.00000, 0.00000, -244.00000); 
+CreateObject(18870, 2191.57837, -546.17670, 900.94128, 0.00000, 0.00000, -251.00000); 
+CreateObject(18869, 2191.60449, -545.88196, 900.94098, 0.00000, 0.00000, -244.00000); 
+CreateObject(18865, 2191.59741, -545.58124, 900.94122, 0.00000, 0.00000, -244.00000); 
+CreateObject(18866, 2191.60327, -545.26752, 900.94171, 0.00000, 0.00000, -251.00000); 
+CreateObject(18867, 2191.59668, -544.95288, 900.94153, 0.00000, 0.00000, -251.00000); 
+CreateObject(18868, 2191.59546, -544.65607, 900.94098, 0.00000, 0.00000, -251.00000); 
+CreateObject(19053, 2191.54150, -544.38361, 900.96088, -11.00000, 0.00000, -40.00000); 
+CreateObject(19052, 2191.53809, -544.09094, 900.96167, 0.00000, 0.00000, -47.00000); 
+CreateObject(19051, 2191.54370, -543.81665, 900.96167, 0.00000, 0.00000, -47.00000);
+ CreateObject(19050, 2191.55371, -543.56122, 900.96118, 0.00000, 0.00000, -33.00000); 
+CreateObject(19046, 2191.54028, -543.31165, 900.96130, 0.00000, 0.00000, -47.00000); 
+CreateObject(19042, 2191.53687, -543.05267, 900.96149, 0.00000, 0.00000, -47.00000); 
+CreateObject(19040, 2191.53955, -542.81262, 900.96143, 0.00000, 0.00000, -47.00000); 
+CreateObject(5, 2190.77637, -543.61890, 900.51471, 0.00000, 0.00000, 0.00000); 
+CreateObject(5, 2190.31348, -543.57043, 900.18683, 0.00000, 0.00000, 0.00000); 
+CreateObject(366, 2190.72974, -543.38269, 901.09491, 0.00000, 40.00000, 91.00000); 
+CreateObject(366, 2190.71582, -543.95490, 901.09491, 0.00000, 40.00000, 91.00000); 
+CreateObject(366, 2190.77271, -544.35956, 901.09491, 0.00000, 40.00000, 156.00000); 
+CreateObject(366, 2190.96045, -545.23230, 900.63489, -90.00000, 40.00000, 185.00000); 
+CreateObject(366, 2190.27856, -543.99463, 900.63489, -90.00000, 40.00000, 69.00000); 
+CreateObject(336, 2190.98877, -545.47577, 901.34851, 84.00000, 4.00000, -33.00000); 
+CreateObject(336, 2191.04907, -545.05542, 901.34851, 84.00000, 4.00000, -164.00000); 
+CreateObject(336, 2190.91016, -546.43250, 901.34851, 84.00000, 4.00000, -11.00000); 
+CreateObject(325, 2190.75562, -545.80524, 900.51398, 90.00000, 0.00000, 18.00000); 
+CreateObject(325, 2190.59009, -546.54895, 900.51398, 90.00000, 0.00000, 62.00000); 
+CreateObject(325, 2191.09570, -547.08173, 900.51398, 90.00000, 0.00000, -69.00000); 
+CreateObject(367, 2191.65161, -546.53546, 900.51453, 0.00000, 0.00000, 25.00000); 
+CreateObject(367, 2191.47827, -546.12292, 900.51453, 0.00000, 0.00000, -11.00000); 
+CreateObject(367, 2191.60376, -545.80219, 900.51453, 0.00000, 0.00000, 25.00000); 
+CreateObject(367, 2191.58545, -545.00275, 900.51453, 0.00000, 0.00000, -91.00000); 
+CreateObject(19036, 2191.55884, -543.43842, 901.32880, 4.00000, 280.00000, 47.00000); 
+CreateObject(19037, 2191.57568, -544.01868, 901.32928, 4.00000, 280.00000, -47.00000); 
+CreateObject(19037, 2191.55518, -543.85992, 901.32928, 4.00000, 280.00000, 4.00000); 
+CreateObject(19036, 2191.51318, -543.17859, 901.32880, 4.00000, 280.00000, 18.00000); 
+CreateObject(19038, 2191.52026, -545.72577, 901.32849, 4.00000, 280.00000, -18.00000); 
+CreateObject(19038, 2191.47632, -545.94958, 901.32849, 4.00000, 280.00000, 47.00000); 
+CreateObject(19038, 2191.49536, -546.20911, 901.32849, 4.00000, 280.00000, -113.00000); 
+CreateObject(19445, 2195.29077, -557.38300, 901.90417, 0.00000, 0.00000, 90.00000); 
+CreateObject(19445, 2185.67090, -557.38300, 901.90417, 0.00000, 0.00000, 90.00000); 
+CreateObject(941, 2189.90991, -556.61584, 900.56549, 0.00000, 0.00000, 180.00000); 
+CreateObject(941, 2187.89966, -556.30994, 900.56549, 0.00000, 0.00000, 90.00000); 
+CreateObject(1885, 2187.99341, -556.73181, 901.00677, 0.00000, 0.00000, -28.00000); 
+CreateObject(19028, 2191.59229, -547.35211, 900.55511, 0.00000, -4.00000, 40.00000); 
+CreateObject(19022, 2191.55835, -546.98846, 900.55518, 0.00000, 0.00000, 0.00000); 
+CreateObject(14762, 2197.37476, -551.98224, 902.47992, 0.00000, 0.00000, 180.00000); 
+CreateObject(14762, 2187.31128, -551.97540, 902.47992, 0.00000, 0.00000, 0.00000); 
+CreateObject(2066, 2193.86060, -557.08002, 900.18500, 0.00000, 0.00000, 0.00000); 
+CreateObject(2066, 2194.50171, -557.08539, 900.18500, 0.00000, 0.00000, 0.00000); 
+CreateObject(2066, 2195.14160, -557.08539, 900.18500, 0.00000, 0.00000, 0.00000); 
+CreateObject(2066, 2195.76172, -557.08539, 900.18500, 0.00000, 0.00000, 0.00000); 
+CreateObject(2066, 2196.40186, -557.08539, 900.18500, 0.00000, 0.00000, 0.00000); 
+CreateObject(2066, 2197.04346, -557.10529, 900.18500, 0.00000, 0.00000, 0.00000); 
+CreateObject(19379, 2192.34180, -533.26892, 900.09900, 0.00000, 90.00000, 0.00000); 
+CreateObject(19353, 2187.18774, -536.45892, 901.90417, 0.00000, 0.00000, 0.00000); 
+CreateObject(19445, 2190.40405, -534.93182, 901.90417, 0.00000, 0.00000, 90.00000); 
+CreateObject(19353, 2196.82520, -534.93182, 901.90417, 0.00000, 0.00000, 90.00000); 
+CreateObject(2493, 2190.93286, -547.82263, 901.14429, 0.00000, 0.00000, 0.00000); 
+CreateObject(2494, 2191.55713, -547.78381, 901.23993, 0.00000, 0.00000, 0.00000); 
+CreateObject(2505, 2194.19360, -547.81775, 901.42078, 0.00000, 0.00000, 0.00000); 
+CreateObject(2541, 2196.95728, -546.66034, 900.64972, 0.00000, 0.00000, 270.00000); 
+CreateObject(2541, 2196.95728, -545.66028, 900.64972, 0.00000, 0.00000, 270.00000); 
+CreateObject(1983, 2197.14868, -544.67285, 900.73889, 0.00000, 0.00000, 270.00000); 
+CreateObject(2583, 2197.14404, -543.37054, 901.02649, 0.00000, 0.00000, 270.00000); 
+CreateObject(2459, 2193.41235, -541.19501, 900.18304, 0.00000, 0.00000, 0.00000); 
+CreateObject(2585, 2191.23413, -542.61261, 901.26489, 0.00000, 0.00000, 180.00000); 
+CreateObject(1848, 2189.75049, -535.58734, 900.18524, 0.00000, 0.00000, 0.00000); 
+CreateObject(2667, 2189.54956, -557.25989, 902.56097, 0.00000, 0.00000, 0.00000); 
+CreateObject(2665, 2195.40356, -557.26282, 902.52643, 0.00000, 0.00000, 180.00000); 
+CreateObject(3468, 2191.27710, -547.46466, 902.75763, 0.00000, 0.00000, 0.00000); 
+CreateObject(3467, 2187.40454, -555.45752, 901.69879, 0.00000, 0.00000, 90.00000); 
+CreateObject(2475, 2197.30811, -541.52521, 900.18091, 0.00000, 0.00000, 270.00000); 
+CreateObject(1775, 2194.02759, -535.58508, 901.28430, 0.00000, 0.00000, 0.00000); 
+CreateObject(1776, 2195.37451, -535.57861, 901.24438, 0.00000, 0.00000, 0.00000); 
+CreateObject(1302, 2196.66089, -535.62653, 900.18445, 0.00000, 0.00000, 0.00000); 
+CreateObject(1576, 2197.19434, -542.14258, 901.62982, 0.00000, 0.00000, 69.00000); 
+CreateObject(1576, 2197.16895, -541.46149, 900.90979, 0.00000, 0.00000, 91.00000); 
+CreateObject(630, 2187.81763, -548.45483, 901.20459, 0.00000, 0.00000, 0.00000); 
+CreateObject(630, 2196.94971, -548.05206, 901.20459, 0.00000, 0.00000, 0.00000); 
+CreateObject(1778, 2197.40381, -553.65594, 900.18518, 0.00000, 0.00000, -90.00000); 
+CreateObject(2026, 2191.96826, -551.63879, 903.63702, 0.00000, 0.00000, 0.00000); 
+CreateObject(3503, 2195.09277, -550.68903, 902.27649, 0.00000, 0.00000, 0.00000); 
+CreateObject(3503, 2191.89429, -550.67194, 902.27649, 0.00000, 0.00000, 0.00000); 
+CreateObject(3503, 2188.84912, -550.64081, 902.27649, 0.00000, 0.00000, 0.00000); 
+CreateObject(14762, 2187.31934, -536.94666, 902.47992, 0.00000, 0.00000, 0.00000); 
+CreateObject(1984, 2188.89722, -550.75452, 900.18433, 0.00000, 0.00000, 270.00000); 
+CreateObject(1551, 2188.97754, -550.79242, 901.33868, 0.00000, 0.00000, 0.00000); 
+CreateObject(1950, 2188.96436, -550.58685, 901.27869, 0.00000, 0.00000, 0.00000); 
+CreateObject(2443, 2192.81812, -535.52753, 900.18658, 0.00000, 0.00000, 0.00000); 
+CreateObject(1842, 2187.61670, -540.54718, 900.62433, 0.00000, 0.00000, 90.00000); 
+CreateObject(2012, 2196.93335, -539.53448, 900.18457, 0.00000, 0.00000, 270.00000); 
+CreateObject(2387, 2190.87939, -538.57147, 900.18500, 0.00000, 0.00000, 0.00000); 
+CreateObject(2387, 2193.66284, -538.53534, 900.18500, 0.00000, 0.00000, 0.00000); 
+CreateObject(2466, 2196.95898, -541.77533, 900.43268, 0.00000, 0.00000, 270.00000); 
+CreateObject(2462, 2187.33594, -538.54144, 900.18597, 0.00000, 0.00000, 90.00000); 
+CreateObject(2462, 2187.32520, -537.80829, 900.18597, 0.00000, 0.00000, 90.00000); 
+CreateObject(2465, 2187.45459, -538.28363, 902.61810, 0.00000, 0.00000, 90.00000); 
+CreateObject(2464, 2194.24390, -541.11707, 901.93799, 0.00000, 0.00000, 18.00000); 
+CreateObject(2468, 2197.44849, -542.34412, 900.98651, 0.00000, 0.00000, 270.00000); 
+CreateObject(2468, 2197.42798, -541.63971, 901.66650, 0.00000, 0.00000, 270.00000); 
+CreateObject(2690, 2190.96240, -545.87500, 902.50861, 0.00000, 0.00000, -68.00000); 
+CreateObject(2690, 2191.21191, -545.02557, 902.50861, 0.00000, 0.00000, 25.00000); 
+CreateObject(19383, 2197.47070, -536.86963, 901.90417, 0.00000, 0.00000, 0.00000); 
+CreateObject(19426, 2197.47070, -534.46820, 901.90417, 0.00000, 0.00000, 0.00000); 
+CreateObject(19370, 2199.32056, -536.46967, 900.09900, 0.00000, 90.00000, 0.00000); 
+CreateObject(19370, 2199.33008, -539.67493, 900.09900, 0.00000, 90.00000, 0.00000); 
+CreateObject(19353, 2200.00562, -534.93195, 901.90417, 0.00000, 0.00000, 90.00000); 
+CreateObject(19353, 2200.95776, -536.50275, 901.90417, 0.00000, 0.00000, 0.00000); 
+CreateObject(19353, 2200.95776, -539.70270, 901.90417, 0.00000, 0.00000, 0.00000); 
+CreateObject(19353, 2199.15796, -541.15686, 901.90417, 0.00000, 0.00000, 90.00000); 
+CreateObject(19353, 2202.35791, -541.15692, 901.90417, 0.00000, 0.00000, 90.00000); 
+CreateObject(1561, 2193.07617, -557.23077, 900.12939, 0.00000, 0.00000, 0.00000); 
+CreateObject(1502, 2197.42651, -536.08978, 900.18597, 0.00000, 0.00000, 270.00000); 
+CreateObject(19377, 2192.34131, -552.50891, 903.58429, 0.00000, 90.00000, 0.00000); 
+CreateObject(19377, 2192.34131, -542.88892, 903.58429, 0.00000, 90.00000, 0.00000); 
+CreateObject(19377, 2192.34131, -533.26892, 903.58429, 0.00000, 90.00000, 0.00000); 
+CreateObject(19377, 2202.83325, -537.62708, 903.58429, 0.00000, 90.00000, 0.00000); 
+CreateObject(925, 2199.70825, -540.07379, 901.12579, 0.00000, 0.00000, 0.00000); 
+CreateObject(944, 2200.09912, -537.68115, 901.04651, 0.00000, 0.00000, 90.00000); 
+CreateObject(2464, 2199.95947, -538.31049, 901.72559, 0.00000, 0.00000, 47.00000); 
+CreateObject(2694, 2200.50220, -535.77753, 900.28601, 0.00000, 0.00000, -33.00000); 
+CreateObject(2694, 2200.03223, -535.32172, 900.28601, 0.00000, 0.00000, -91.00000); 
+CreateObject(2694, 2199.77075, -535.84229, 900.28601, 0.00000, 0.00000, -251.00000); 
+CreateObject(2694, 2200.00635, -535.60980, 900.50598, 0.00000, 0.00000, -215.00000); 
+CreateObject(2384, 2200.17993, -537.00079, 901.66650, 0.00000, 0.00000, -76.00000); 
+CreateObject(1885, 2198.78320, -538.56122, 900.16638, 0.00000, 0.00000, -30.00000); 
+CreateObject(2026, 2195.04834, -551.63879, 903.63702, 0.00000, 0.00000, 0.00000); 
+CreateObject(2026, 2188.98828, -551.63879, 903.63702, 0.00000, 0.00000, 0.00000); 
+CreateObject(2026, 2189.40161, -545.47095, 903.63702, 0.00000, 0.00000, 0.00000); 
+CreateObject(2026, 2192.79517, -546.15112, 903.63702, 0.00000, 0.00000, 0.00000); 
+CreateObject(2026, 2195.77710, -545.57654, 903.63702, 0.00000, 0.00000, 0.00000); 
+CreateObject(2026, 2190.78809, -539.30774, 903.63702, 0.00000, 0.00000, 0.00000); 
+CreateObject(2026, 2194.60767, -539.78198, 903.63702, 0.00000, 0.00000, 0.00000); 
+CreateObject(2709, 2187.47095, -537.85822, 901.45270, 0.00000, 0.00000, 0.00000); 
+CreateObject(2709, 2187.54395, -538.08765, 901.45270, 0.00000, 0.00000, 0.00000); 
+CreateObject(2709, 2187.44507, -538.84314, 901.45270, 0.00000, 0.00000, 0.00000); 
+CreateObject(1650, 2187.99829, -538.88953, 900.49738, 0.00000, 0.00000, -69.00000); 
+CreateObject(1650, 2187.48071, -537.39545, 900.49738, 0.00000, 0.00000, 55.00000); 
+CreateObject(1580, 2187.47363, -538.14429, 900.57483, 0.00000, 0.00000, -84.00000); 
+CreateObject(1578, 2187.58203, -538.60522, 900.25812, 0.00000, 0.00000, 47.00000); 
+CreateObject(1279, 2187.85303, -539.88098, 900.83478, 0.00000, 0.00000, -48.00000); 
+CreateObject(1279, 2187.82129, -541.21222, 900.83478, 0.00000, 0.00000, -98.00000); 
+CreateObject(2821, 2194.96899, -550.98053, 901.09839, 0.00000, 0.00000, 0.00000); 
+CreateObject(1553, 2193.44556, -551.84039, 900.06628, 0.00000, 0.00000, 90.00000); 
+CreateObject(1553, 2190.34424, -551.77832, 900.06628, 0.00000, 0.00000, 90.00000); 
+CreateObject(1884, 2194.23071, -543.21692, 900.18530, 0.00000, 0.00000, 270.00000);
+
+
+SetTimer("HungerTimer", 60000, true); // ��������� ������ 60 000 �� (1 ������)
+// ���
+CreateObject(1571, 68.229225, 1173.364990, 18.864062, 0.0, 0.0, 90.223022);  // ����� � ����
+PizzaPickup = CreatePickup(1582, 1, 69.957283, 1173.641235, 18.664062, -1);
+Create3DTextLabel("{FFCC00}Flineks Food\n{FFFFFF}�������� �� �����, ����� ������", 0xFFFFFFFF, 69.957283, 1173.641235, 18.664062 + 0.5, 10.0, 0, 1);
+//����
+MenuDraw = TextDrawCreate(535.0, 150.0, "MENU ~k~~CONV_ACTION_KEY~"); // ������� "MENU" � ��������� ������ [H]
+TextDrawLetterSize(MenuDraw, 0.35, 1.4);
+TextDrawFont(MenuDraw, 2);
+TextDrawColor(MenuDraw, 0xFFFFFFFF);
+TextDrawSetOutline(MenuDraw, 1);
+
+// ������ ���
+TextDrawUseBox(MenuDraw, 1);
+TextDrawBoxColor(MenuDraw, 0x000000AA);
+TextDrawTextSize(MenuDraw, 595.0, 0.0);
+
+
+// ����� ��
+// 1. ���� 
+new christmas_tree = CreateDynamicObject(19076, 50.868766, 1166.728393, 17.664062, 0.0, 0.0, 281.851470);
+
+// 0xFF008800 � ��� ���������� ����-������. �� ������ ���� ����.
+// SetDynamicObjectMaterial(christmas_tree, 0, -1, "none", "none", 0xFF008800); 
+
+// ��� ������� 1 (������� � �����) ����� �������� �����, ����� ��� �� ����������
+// SetDynamicObjectMaterial(christmas_tree, 1, -1, "none", "none", 0xFFFFFFFF);
+
+// 2. ������� (�����)
+CreateObject(19054, 53.678676, 1157.021606, 18.364062, 0.0, 0.0, 178.416976);
+
+// 3. ������� (�������)
+CreateObject(19055, 50.742057, 1156.125976, 18.364062, 0.0, 0.0, 115.754722);
+
+// 4. ������� (�������)
+CreateObject(19057, 47.005058, 1156.480712, 18.364062, 0.0, 0.0, 85.154769);        
+
+// ����� ������� (19060)
+CreateDynamicObject(19060, 55.082584, 1170.961059, 18.3, 0.0, 0.0, 3.571112);
+
+// ����� ����� (19061)
+CreateDynamicObject(19061, 52.146060, 1171.255737, 18.3, 0.0, 0.0, 87.846458);
+
+// ����� ������� (19062)
+CreateDynamicObject(19062, 49.814857, 1171.236816, 18.3, 0.0, 0.0, 91.091178);
+
+// ����� ������ (19063)
+CreateDynamicObject(19063, 44.403774, 1168.525756, 18.3, 0.0, 0.0, 221.086898);
+
+// ����� ������� (������ �����)
+CreateDynamicObject(19060, 44.511131, 1166.406372, 18.3, 0.0, 0.0, 176.911804);
+
+// ����� ����� (������ �����)
+CreateDynamicObject(19061, 44.840606, 1164.711059, 18.3, 0.0, 0.0, 189.313659);
+       // PayDay
+  SetTimer("CheckTime", 60000, true); // �������� ������ ������
+return 1;
+}
+
+forward CheckTime();
+public CheckTime()
+{
+  new m;
+  gettime(_, m, _); // �������� ������� ������
+  if(m == 0) PayDay(); // ���� ������ ����� 00 � ��������� PayDay
+  
+     return 1;
+                                                }
+                                        
+forward HungerTimer();
+public HungerTimer()
+{
+  for(new i = 0; i < MAX_PLAYERS; i++)
+  {
+    // ���������, ��� ����� �� ������� � �����������
+    if(IsPlayerConnected(i) && IsLogged[i] == true)
+    {
+      // 1. ��������� �����
+      if(Player[i][pHunger] > 0) 
+      {
+        Player[i][pHunger] --;
+      }
+
+      // 2. ���� ����� ���������� � �������� HP
+      if(Player[i][pHunger] <= 0)
+      {
+        new Float:hp;
+        GetPlayerHealth(i, hp);
+        if(hp > 20.0) SetPlayerHealth(i, hp - 20.0);
+        else SetPlayerHealth(i, 0.0); // ����� �������, ���� HP ������ ����
+        SendClientMessage(i, 0xFF0000FF, "�� ����� �������! ���� �������� ����������.");
+      }
+
+      // 3. ��������������, ����� ������ �������� ����
+      if(Player[i][pHunger] == 15)
+      {
+        SendClientMessage(i, 0xFFFF00FF, "�� ���������� ������� �����. ��� ����� ������.");
+      }
+
+      // 4. ���������� ���������� (������ ��� �������� ������)
+      new h_string[32];
+      format(h_string, sizeof(h_string), "Hunger: %d%%", Player[i][pHunger]);
+      PlayerTextDrawSetString(i, HungerTD[i], h_string);
+      PlayerTextDrawShow(i, HungerTD[i]); // ����� ����� ����� ��������� �� ������
+    }
+  }
+  return 1;
+}
+public OnPlayerSpawn(playerid)
+{
+  if(!IsLogged[playerid]) 
+  {
+    Kick(playerid);
+    return 0;
+  }
+
+  TogglePlayerSpectating(playerid, 0);
+  SetPlayerScore(playerid, Player[playerid][pScore]);
+
+  // --- ������ ������ ---
+  if(Player[playerid][pMember] == 1) // ���� � ��������
+  {
+    SetPlayerPos(playerid, 1137.8461, -1318.2426, 3001.0400); 
+    SetPlayerFacingAngle(playerid, 260.0085);
+    SetPlayerInterior(playerid, 0);
+    SetPlayerVirtualWorld(playerid, 0);
+    SendClientMessage(playerid, 0x00FF00FF, "�� ��������� �� ����� � ��������!");
+  }
+  else // ���� �����������
+  {
+    // ����������: ������� ������ ����� 359.235351
+    SetPlayerPos(playerid, 77.585456, 1167.364135, 18.664062); 
+    SetPlayerFacingAngle(playerid, 270.0);
+    SetPlayerInterior(playerid, 0);
+    SetPlayerVirtualWorld(playerid, 0);
+  }
+
+  // ��� ������ ���� ��� �������� ����, ����� �������� ��� ����:
+  TextDrawShowForPlayer(playerid, MenuDraw);
+
+  // --- �������� ��� ������� ---
+  if(pStatusLabel[playerid] != Text3D:INVALID_3DTEXT_ID)
+  {
+    Delete3DTextLabel(pStatusLabel[playerid]);
+    pStatusLabel[playerid] = Text3D:INVALID_3DTEXT_ID;
+  }
+
+  new label_text[32], label_color;
+  new bool:has_label = true;
+
+  if(Player[playerid][pAdmin] >= 5)
+  {
+    label_text = "����������";
+    label_color = 0xFF4500FF;
+  }
+  else if(Player[playerid][pAdmin] >= 2)
+  {
+    label_text = "ADMIN";
+    label_color = 0x00BFFFFF;
+  }
+  else if(Player[playerid][pVip] >= 2)
+  {
+    label_text = "VIP";
+    label_color = 0xFFD700FF;
+  }
+  else has_label = false;
+
+  if(has_label)
+  {
+    pStatusLabel[playerid] = Create3DTextLabel(label_text, label_color, 0.0, 0.0, 0.0, 20.0, 0, 1);
+    Attach3DTextLabelToPlayer(pStatusLabel[playerid], playerid, 0.0, 0.0, 0.5);
+  }
+
+  return 1;
+}
+public OnPlayerKeyStateChange(playerid, newkeys, oldkeys)
+{
+ // --- [ ��� �������� �� ������ ALT (KEY_WALK) ] ---
+ if(newkeys & KEY_WALK)
+ {
+  // 1. ������� 24/7
+  if(IsPlayerInRangeOfPoint(playerid, 2.0, -28.310651, -185.101257, 1003.546875)) {
+   ShowPlayerDialog(playerid, 1234, DIALOG_STYLE_LIST, "{FFFF00}������� 24/7", "1. �������� (20 HP)\t\t{00FF00}50$\n2. ������ (10 HP)\t\t{00FF00}30$\n3. ���������� �����\t\t{00FF00}500$\n4. ����� (������ ���)\t\t{00FF00}1000$\n5. ����� ������\t\t{00FF00}150$", "������", "�������");
+   return 1;
+  }
+
+  // 2. �������������� � ��������
+  if(IsPlayerInRangeOfPoint(playerid, 3.0, 289.7485, 1142.2886, 8.5859)) {
+   TextDrawShowForPlayer(playerid, TD_FarmerJob);
+   SelectTextDraw(playerid, 0xFF0000FF);
+   return 1;
+  }
+
+  // 3. ������ �� ����� (����/����� ����)
+  if(pWorking[playerid]) {
+   if(pJobStage[playerid] == 1 && IsPlayerInRangeOfPoint(playerid, 3.0, 254.5409, 1143.1442, 11.1789)) {
+    pJobStage[playerid] = 2; 
+    SetPlayerAttachedObject(playerid, 1, 2901, 1, 0.1, 0.5, 0.0, 0.0, 0.0, 0.0); 
+    SetPlayerSpecialAction(playerid, 25);
+    DisablePlayerCheckpoint(playerid);
+    SetPlayerCheckpoint(playerid, 313.7774, 1153.2459, 8.5859, 3.0); 
+    SendClientMessage(playerid, 0xFFFF00FF, "�� ����� ����! ������ ��� �� �����.");
+    return 1;
+   }
+   else if(pJobStage[playerid] == 2 && IsPlayerInRangeOfPoint(playerid, 3.0, 313.7774, 1153.2459, 8.5859)) {
+    pJobStage[playerid] = 1;
+    RemovePlayerAttachedObject(playerid, 1); SetPlayerSpecialAction(playerid, 0); ClearAnimations(playerid);
+    GivePlayerMoney(playerid, 100); SavePlayerAccount(playerid); 
+    DisablePlayerCheckpoint(playerid);
+    SetPlayerCheckpoint(playerid, 254.5409, 1143.1442, 11.1789, 3.0); 
+    SendClientMessage(playerid, 0x00FF00FF, "���� �����! +100$.");
+    return 1;
+   }
+  }
+
+  // 4. ���������� �� ������ (�������)
+  if(IsPlayerInRangeOfPoint(playerid, 2.5, -251.0723, 1214.8643, 0.3653)) {
+   ShowPlayerDialog(playerid, 778, DIALOG_STYLE_LIST, "{FFFF00}���: ���������������", "1. ������� (1 ��.)\n2. �������� (2 ��.)\n3. ��������� (3 ��.)\n4. ��������� (4 ��.)\n5. ��������� (5 ��.)\n{FF0000}6. ���������", "�������", "�������");
+   return 1;
+  }
+
+  // 5. ���� ����������
+  if(IsPlayerInRangeOfPoint(playerid, 2.0, -248.7089, 1219.5668, 0.3653) && Player[playerid][pJob] == 5) {
+   new const WorkerTypes[][] = {"�������", "��������", "���������", "�������"};
+   format(DispatcherTask[playerid], 128, "��� %d, %s", random(99) + 1, WorkerTypes[random(4)]);
+   new str[256];
+   format(str, sizeof(str), "{FFFFFF}�����:\n{FFFF00}%s\n\n{FFFFFF}���������� �����:", DispatcherTask[playerid]);
+   ShowPlayerDialog(playerid, 779, DIALOG_STYLE_INPUT, "{FFFF00}���������", str, "���������", "������");
+   return 1;
+  }
+
+  // 6. ��������� (����-���� �� ������)
+  if(Player[playerid][pJob] == 4) {
+   for(new i = 0; i < sizeof(WaterPoints); i++) {
+    if(IsPlayerInRangeOfPoint(playerid, 4.0, WaterPoints[i][0], WaterPoints[i][1], WaterPoints[i][2])) {
+     ShowWaterGame(playerid);
+     return 1;
+    }
+   }
+  }
+
+  // 7. �������� (������ ��� �������)
+  if(Player[playerid][pJob] == 2) {
+   if(!IsGameActive[playerid]) {
+    for(new i = 0; i < sizeof(ElectricPoints); i++) {
+     if(IsPlayerInRangeOfPoint(playerid, 3.0, ElectricPoints[i][0], ElectricPoints[i][1], ElectricPoints[i][2])) {
+      ShowElectricGame(playerid);
+      return 1;
+     }
+    }
+   } else {
+    if(Game_LinePos[playerid] >= 305.0 && Game_LinePos[playerid] <= 340.0) {
+     FinishElectricJob(playerid); // ���� ��������� - �����
+    } else {
+     PlayerPlaySound(playerid, 1085, 0.0, 0.0, 0.0);
+     SendClientMessage(playerid, 0xFF0000FF, "����!");
+    }
+    return 1;
+   }
+  }
+ }
+
+ // --- [ ��� �������� �� ������ H ] ---
+ if(newkeys & KEY_CTRL_BACK) {
+  OpenMainMenu(playerid);
+  return 1;
+ }
+
+ // --- [ ��� �������� �� ������ Y ] ---
+ if(newkeys & KEY_YES) {
+  if(Player[playerid][pJob] == 1 && !IsCleaning[playerid]) {
+   new step = JanitorStep[playerid];
+if(IsPlayerInRangeOfPoint(playerid, 3.0, JanitorPoints[step][0], JanitorPoints[step][1], JanitorPoints[step][2])) {
+IsCleaning[playerid] = true;
+ApplyAnimation(playerid, "PARK", "Pk_Jan_Sweeping", 4.1, 1, 0, 0, 0, 0, 1);
+SetTimerEx("FinishCleaning", 5000, false, "i", playerid);
+SendClientMessage(playerid, 0xFFFF00FF, "�� ������ ���������...");
+return 1;
+}
+}
+}
+return 1;
+}
+forward PayDay();
+public PayDay()
+{
+ new str[144];
+ for(new i = 0; i < MAX_PLAYERS; i++)
+ {
+  if(!IsLogged[i]) continue;
+
+  new salary = 300;   // ������� ��������
+  new pension = 0;  // ������
+  new org_salary = 0;  // �������� � �����������
+  new donate = 0;   // �����
+  new bonus_exp = 1;  // ����
+  new bool:is_vip = false;
+
+  // --- 1. ������ VIP ---
+  if(Player[i][pVip] >= 1)
+  {
+   is_vip = true;
+   bonus_exp = 2; 
+   if(Player[i][pVip] == 1) { salary = 2500; donate = 1; }
+   else if(Player[i][pVip] == 2) { salary = 4000; donate = 3; }
+   else if(Player[i][pVip] >= 3) { salary = 8000; donate = 5; }
+  }
+
+  // --- 2. ������ �������� �������� (ID 1) ---
+  if(Player[i][pMember] == 1)
+  {
+   switch(Player[i][pRank])
+   {
+    case 1: org_salary = 500;
+    case 2: org_salary = 750;
+    case 3: org_salary = 1000;
+    case 4: org_salary = 1250;
+    case 5: org_salary = 1500;
+    case 6: org_salary = 1750;
+    case 7: org_salary = 2000;
+    case 8: org_salary = 2500;
+    case 9: org_salary = 5000;
+    case 10: org_salary = 10000;
+   }
+  }
+
+  // --- 3. ������ ������ �� Score ---
+  if(Player[i][pScore] >= 15) pension = 2000;
+  else if(Player[i][pScore] >= 10) pension = 1000;
+  else if(Player[i][pScore] >= 5) pension = 500;
+
+  // --- 4. �������� ����� ---
+  new total_money = salary + pension + org_salary;
+  GivePlayerMoney(i, total_money);
+  Player[i][pExp] += bonus_exp;
+  Player[i][pDonate] += donate;
+
+  // --- 5. ��������� ������ ---
+  if(Player[i][pExp] >= 3)
+  {
+   Player[i][pScore]++;
+   Player[i][pExp] = 0;
+   SendClientMessage(i, 0x00FF00FF, "�����������! ��� ������� ��������� ���������!");
+  }
+
+  // --- 6. ����� � ��� ---
+  SendClientMessage(i, 0xFFCC00FF, "_______________________________________");
+  SendClientMessage(i, -1, "   {FFFF00}���������� ���");
+
+  if(is_vip) format(str, sizeof(str), " VIP ��������: {00FF00}+%d$", salary);
+  else format(str, sizeof(str), " ������� ��������: {00FF00}+%d$", salary);
+  SendClientMessage(i, -1, str);
+
+  if(org_salary > 0)
+  {
+   format(str, sizeof(str), " �������� � �����������: {00FF00}+%d$", org_salary);
+   SendClientMessage(i, -1, str);
+  }
+
+  if(pension > 0)
+  {
+   format(str, sizeof(str), " ������ (�� ����): {00FF00}+%d$", pension);
+   SendClientMessage(i, -1, str);
+  }
+
+  format(str, sizeof(str), " ����� ���������: {00FF00}%d$", total_money);
+  SendClientMessage(i, -1, str);
+
+  format(str, sizeof(str), " �������: {FFFF00}%d {FFFFFF}| ����: {FFFF00}%d/3", Player[i][pScore], Player[i][pExp]);
+  SendClientMessage(i, -1, str);
+  SendClientMessage(i, 0xFFCC00FF, "_______________________________________");
+
+  SavePlayerAccount(i);
+ }
+ return 1;
+}
+
+public OnPlayerEnterCheckpoint(playerid)
+{
+  if(Player[playerid][pJob] == 2) // ���� �������� ����������
+  {
+    DisablePlayerCheckpoint(playerid); // ������� ������
+    SendClientMessage(playerid, 0xFFFF00FF, "�� �� �����! ��������� � ����� � ������� ALT ��� �������.");
+    return 1;
+  }
+  return 1;
+}
+public OnPlayerClickTextDraw(playerid, Text:clickedid)
+{
+    if(clickedid == TD_FarmerJob)
+    {
+        if(!pWorking[playerid]) // ���� ��� �� �������� � ��������
+        {
+            pWorking[playerid] = true;
+            pJobStage[playerid] = 1;
+            PlayerSkin[playerid] = GetPlayerSkin(playerid); // ���������� ������� ����
+            SetPlayerSkin(playerid, 158); // ������ ������� ������
+
+            SetPlayerCheckpoint(playerid, 254.5409, 1143.1442, 11.1789, 3.0);
+            SendClientMessage(playerid, 0x00FF00FF, "�� ������ ������! ����� �� �����.");
+
+            TextDrawSetString(TD_FarmerJob, "Finish Work"); // ������ ����� �� ������
+        }
+        else // ���� ��� �������� � ���������
+        {
+            pWorking[playerid] = false;
+            pJobStage[playerid] = 0;
+            SetPlayerSkin(playerid, PlayerSkin[playerid]); // ���������� ������ ����
+
+            DisablePlayerCheckpoint(playerid); // ������� ������
+            RemovePlayerAttachedObject(playerid, 1); // ������� ����, ���� ���� � �����
+            SetPlayerSpecialAction(playerid, SPECIAL_ACTION_NONE); // ������� ���� ��������
+            ClearAnimations(playerid); // ������� ��������
+
+            SendClientMessage(playerid, 0xFF0000FF, "�� ��������� ������ � ����������� � ���� ������.");
+            TextDrawSetString(TD_FarmerJob, "Start Work"); // ���������� ����� ������
+        }
+
+        TextDrawHideForPlayer(playerid, TD_FarmerJob);
+        CancelSelectTextDraw(playerid);
+        return 1;
+    }
+ 
+ if(IsWaterGame[playerid])
+ {
+  if(clickedid == Water_Btn_L[playerid]) 
+  {
+   Water_Val_L[playerid] += 1.5;
+   if(Water_Val_L[playerid] > 15.0) Water_Val_L[playerid] = 15.0;
+   PlayerTextDrawLetterSize(playerid, Water_Bar_L[playerid], 0.0, Water_Val_L[playerid]);
+   PlayerTextDrawShow(playerid, Water_Bar_L[playerid]);
+  }
+  if(clickedid == Water_Btn_R[playerid]) 
+  {
+   Water_Val_R[playerid] += 1.5;
+   if(Water_Val_R[playerid] > 15.0) Water_Val_R[playerid] = 15.0;
+   PlayerTextDrawLetterSize(playerid, Water_Bar_R[playerid], 0.0, Water_Val_R[playerid]);
+   PlayerTextDrawShow(playerid, Water_Bar_R[playerid]);
+  }
+
+  if(Water_Val_L[playerid] >= 15.0 && Water_Val_R[playerid] >= 15.0)
+  {
+   FinishWaterJob(playerid);
+  }
+  return 1;
+ }
+    return 1;
+}
+public OnPlayerPickUpPickup(playerid, pickupid)
+{
+    if(pickupid == moped_rental_pickup)
+        {
+                // ���������, ���� �� ��� ������������ ����� � ���������� �� �� � ����
+                        if(PlayerMoped[playerid] != INVALID_VEHICLE_ID && GetVehicleModel(PlayerMoped[playerid]) != 0)
+                                {
+                                            return SendClientMessage(playerid, 0xFF0000FF, "� ��� ��� ���� ������������ ���������!");
+                                                    }
+
+                                                            new Float:x, Float:y, Float:z, Float:a;
+                                                                    GetPlayerPos(playerid, x, y, z);
+                                                                            GetPlayerFacingAngle(playerid, a);
+
+                                                                                    // ������� �����
+                                                                                            PlayerMoped[playerid] = CreateVehicle(462, x, y, z, a, -1, -1, 300); // 300 ��� �� ��������
+
+                                                                                                    PutPlayerInVehicle(playerid, PlayerMoped[playerid], 0);
+                                                                                                            SendClientMessage(playerid, 0xFFFF00FF, "�� ������� ���������� �����! .");
+                                                                                                                }
+    
+  if(pickupid == PizzaPickup)
+  {
+    ShowPlayerDialog(playerid, 888, DIALOG_STYLE_LIST, "{FFCC00}Pizza Store", 
+      "1. �������� +10 � ������� ($300)\n2. ����� ��������� +25 � ������� ($800)\n3. ������� +5 � ������� ($200)", 
+      "������", "�������");
+  }
+  
+ 
+  // ���� � ������
+  if(pickupid == ent_hospital)
+  {
+    SetPlayerPos(playerid, 1153.8209, -1325.1456, 3001.0400); // ���������� ������
+    SetPlayerFacingAngle(playerid, 0.0); // ���� ������
+    SetPlayerInterior(playerid, 0); // ���� ��� ����������� ��������, ������ 0 �� ID ���������
+    SendClientMessage(playerid, 0xFFFF00FF, "�� ����� � ������ ��������.");
+  }
+
+  // ����� �� �����
+  if(pickupid == exit_hospital)
+  {
+    SetPlayerPos(playerid, -317.8733, 1050.2346, 20.3403); // ���������� �� ������
+    SetPlayerFacingAngle(playerid, 175.3500); // ���� ���� �� ������
+    SetPlayerInterior(playerid, 0); // �� ����� �������� ������ 0
+    SendClientMessage(playerid, 0xFFFF00FF, "�� ����� �� �����.");
+  }
+    
+  // ���� (�������� �� ����� �3 -> �������� �� ����� �2)
+  if(pickupid == hosp_door_in)
+  {
+    SetPlayerPos(playerid, 1137.9080, -1337.9937, 3001.0561); // ����� �2
+    SetPlayerFacingAngle(playerid, 176.4760); // ���� 'A' �� ������ ��� ����� �2
+    SendClientMessage(playerid, 0x00FF00FF, "�� ������ ����� �����.");
+  }
+
+  // ����� (�������� �� ����� �1 -> �������� �� ����� �4)
+  if(pickupid == hosp_door_out)
+  {
+    SetPlayerPos(playerid, 1139.9101, -1342.1021, 3001.0400); // ����� �4
+    SetPlayerFacingAngle(playerid, 4.4919); // ���� 'A' �� ������ ��� ����� �4
+    SendClientMessage(playerid, 0x00FF00FF, "�� ��������� �����.");
+  }
+        
+ if(pickupid == hosp_skin_pickup)
+ {
+  if(Player[playerid][pMember] != 1) 
+   return SendClientMessage(playerid, 0xFF0000FF, "�� �� ��������� ��������!");
+
+  new rank = Player[playerid][pRank];
+  new skinid;
+
+  if(rank >= 1 && rank <= 3) skinid = 274;   // ������ - �������� (������� �����)
+  else if(rank >= 4 && rank <= 7) skinid = 275; // �������� - �������� (����� ��������)
+  else if(rank >= 8 && rank <= 9) skinid = 276; // ���. ���������� - ��� (���� � ������)
+  else if(rank == 10) skinid = 70;       // ������� ���� (������/��������)
+  else return SendClientMessage(playerid, -1, "� ��� ��� ����� ��� ��������� �����.");
+
+  SetPlayerSkin(playerid, skinid);
+  SendClientMessage(playerid, 0x00FF00FF, "�� ������ ������� �����.");
+ }
+
+                               
+                                           return 1;
+                                                                                                                    }
+   public OnPlayerPickUpDynamicPickup(playerid, pickupid)
+{
+  // ����: � ����� � �������
+  if(pickupid == shop_enter)
+  {
+    SetPlayerPos(playerid, -25.9860, -185.3712, 1003.5468); // ��������� ���� ������ �� �����
+    SetPlayerInterior(playerid, 17);
+    SetPlayerFacingAngle(playerid, 165.4484); 
+    SendClientMessage(playerid, 0xFFFF00FF, "�� ����� � ������� 24/7!");
+    return 1;
+  }
+
+  // �����: �� �������� �� �����
+  if(pickupid == shop_exit)
+  {
+    SetPlayerPos(playerid, 86.4917, 1170.6029, 18.6565); // ��������� ���� ������ �� ����� �� �����
+    SetPlayerInterior(playerid, 0);
+    SetPlayerFacingAngle(playerid, 89.8375);
+    SendClientMessage(playerid, 0xFFFF00FF, "�� ����� �� �����.");
+    return 1;
+  }
+ 
+  // ���� � ���
+  if(pickupid == ent_zhek)
+  {
+    SetPlayerPos(playerid, -246.69814, 1215.30212, -1.1260); // ���� ���������� ��
+    SetPlayerInterior(playerid, 0); // ���� ��� ��������� ��������, ID ������ 0
+    SendClientMessage(playerid, 0xFFFF00FF, "�� ����� � ������ ����.");
+    return 1;
+  }
+
+  // ����� �� ����
+  if(pickupid == exit_zhek)
+  {
+    SetPlayerPos(playerid, -249.2485, 1210.6137, 19.9363); // ����� � ������ �� �����
+    SetPlayerInterior(playerid, 0);
+    SendClientMessage(playerid, 0xFFFF00FF, "�� ����� �� �����.");
+    return 1;
+  }
+  return 1;
+}
+                CMD:makeadmin(playerid, params[])
+{
+ if(!IsPlayerAdmin(playerid)) return 1; // �������� �� RCON (������ ��� ���������)
+
+ new targetid, level;
+ if(sscanf(params, "ud", targetid, level)) return SendClientMessage(playerid, -1, "�����������: /makeadmin [ID] [������� 0-5]");
+ if(!IsPlayerConnected(targetid)) return SendClientMessage(playerid, -1, "����� �� � ����!");
+
+ Player[targetid][pAdmin] = level;
+
+ new str[128], p_name[MAX_PLAYER_NAME], t_name[MAX_PLAYER_NAME];
+ GetPlayerName(playerid, p_name, sizeof(p_name));
+ GetPlayerName(targetid, t_name, sizeof(t_name));
+
+ format(str, sizeof(str), "������������� %s �������� ��� ������� %d ������.", p_name, level);
+ SendClientMessage(targetid, 0x00FF00FF, str);
+
+ format(str, sizeof(str), "�� ��������� %s ������� %d ������.", t_name, level);
+ SendClientMessage(playerid, 0xFFFF00FF, str);
+ return 1;
+}
+public OnPlayerClickPlayerTextDraw(playerid, PlayerText:playertextid)
+{
+ if(IsWaterGame[playerid])
+ {
+ // ���� clickedid, �������� �� playertextid
+ if(playertextid == Water_Btn_L[playerid]) 
+ {
+  Water_Val_L[playerid] += 1.5;
+  if(Water_Val_L[playerid] > 15.0) Water_Val_L[playerid] = 15.0;
+  PlayerTextDrawLetterSize(playerid, Water_Bar_L[playerid], 0.0, Water_Val_L[playerid]);
+  PlayerTextDrawShow(playerid, Water_Bar_L[playerid]);
+ }
+
+ if(playertextid == Water_Btn_R[playerid]) 
+ {
+  Water_Val_R[playerid] += 1.5;
+  if(Water_Val_R[playerid] > 15.0) Water_Val_R[playerid] = 15.0;
+  PlayerTextDrawLetterSize(playerid, Water_Bar_R[playerid], 0.0, Water_Val_R[playerid]);
+  PlayerTextDrawShow(playerid, Water_Bar_R[playerid]);
+ }
+
+ if(Water_Val_L[playerid] >= 15.0 && Water_Val_R[playerid] >= 15.0)
+ {
+  FinishWaterJob(playerid);
+ }
+ return 1;
+ }
+ return 0;
+}
+CMD:jp(playerid, params[])
+{
+ // �������� ������� ����� ������ Player � ���� pAdmin
+ if(Player[playerid][pAdmin] < 1) 
+  return SendClientMessage(playerid, 0xFF0000FF, "������: ������� �������� ������ ���������������!");
+
+ // ������ ��������
+ SetPlayerSpecialAction(playerid, SPECIAL_ACTION_USEJETPACK);
+
+ SendClientMessage(playerid, 0x00FF00FF, "[A] �� ������� ������ ���� Jetpack!");
+ return 1;
+}
+CMD:slap(playerid, params[])
+{
+  if(Player[playerid][pAdmin] < 1) return 1;
+
+  new targetid, type;
+  // u - ��� ID ������, d - ��� ����� (��� �����)
+  if(sscanf(params, "ud", targetid, type)) 
+    return SendClientMessage(playerid, -1, "�����������: /slap [ID] [1 - �����, 2 - ����]");
+
+  if(!IsPlayerConnected(targetid)) return SendClientMessage(playerid, -1, "����� �� � ����!");
+
+  new Float:x, Float:y, Float:z;
+  GetPlayerPos(targetid, x, y, z);
+
+  if(type == 1) // �����
+  {
+    SetPlayerPos(targetid, x, y, z + 5.0);
+    SendClientMessage(playerid, -1, "�� ��������� ������ �����.");
+  }
+  else if(type == 2) // ����
+  {
+    SetPlayerPos(targetid, x, y, z - 3.0); // -3 ����������, ����� "�������" �� �����
+    SendClientMessage(playerid, -1, "�� ��������� ������ ����.");
+  }
+
+  // ������ ����� (����� 5 HP)
+  new Float:hp;
+  GetPlayerHealth(targetid, hp);
+  SetPlayerHealth(targetid, hp - 5.0);
+
+  PlayerPlaySound(targetid, 1130, 0.0, 0.0, 0.0);
+  return 1;
+}
+CMD:a(playerid, params[])
+{
+ if(!IsAdmin(playerid, 1)) return 1; // �������� � 1 ������
+
+ if(isnull(params)) return SendClientMessage(playerid, -1, "�����������: /a [�����]");
+
+ new str[144], p_name[MAX_PLAYER_NAME];
+ GetPlayerName(playerid, p_name, sizeof(p_name));
+
+ format(str, sizeof(str), "[A] %s[%d]: %s", p_name, playerid, params);
+
+ for(new i = 0; i < MAX_PLAYERS; i++)
+ {
+  if(IsPlayerConnected(i) && IsAdmin(i, 1))
+  {
+   SendClientMessage(i, 0xFF9900FF, str); // ��������� ���� ����
+  }
+ }
+ return 1;
+}
+
+publics: SendRandomMessage()
+{
+    static currentTextIndex = 0;
+    SendClientMessageToAll(-1, randomMessages[currentTextIndex]);
+
+    if (++currentTextIndex == MAX_TEXT)
+    {
+        currentTextIndex = 0;
+    }
+
+    return 1;
+}
+public OnPlayerDeath(playerid, killerid, reason)
+{
+ // ������� ����� (������ �� 3 �����)
+ if(IsPlayerAttachedObjectSlotUsed(playerid, 3)) 
+ {
+  RemovePlayerAttachedObject(playerid, 3);
+ }
+
+ // ���������� ��������� ���� ������ ��� ����
+ for(new i = 0; i < MAX_PLAYERS; i++) 
+ {
+  ShowPlayerNameTagForPlayer(i, playerid, true);
+ }
+
+ return 1;
+}
+CMD:kick(playerid, params[])
+{
+ if(!IsAdmin(playerid, 2)) return 1;
+
+ new targetid, reason[64];
+ if(sscanf(params, "us[64]", targetid, reason)) return SendClientMessage(playerid, -1, "�����������: /kick [ID] [�������]");
+ if(!IsPlayerConnected(targetid)) return SendClientMessage(playerid, -1, "����� �� � ����!");
+
+ new str[128], p_name[MAX_PLAYER_NAME], t_name[MAX_PLAYER_NAME];
+ GetPlayerName(playerid, p_name, sizeof(p_name));
+ GetPlayerName(targetid, t_name, sizeof(t_name));
+
+ format(str, sizeof(str), "������������� %s ������ ������ %s. �������: %s", p_name, t_name, reason);
+ SendClientMessageToAll(0xFF0000FF, str);
+
+ Kick(targetid);
+ return 1;
+}
+ CMD:stats(playerid, params[])
+{
+  // ���������, ����������� �� �����, ����� �� �������� ���������� ������� ��������
+  if(IsLogged[playerid] == false) return 1;
+
+  new str[256]; // ������� ������ ��� ������������ ������
+
+  // �������� ����� � ���� ����������. 
+  // {FFFFFF} - ����� ����, {00FF00} - �������
+  format(str, sizeof(str), 
+    "{FFFFFF}--- ���������� ��������� ---\n\n\
+    {FFFFFF}�������:\t\t{FFFFFF}%d\n\
+    {FFFFFF}������: {00FF00}%d$\n\
+    {FFFFFF}�������:\t\t{FFFF00}%d\n\
+    {FFFFFF}VIP-������:\t\t{FFFF00}%d\n\
+    {FFFFFF}�������: {00FF00}%d/100",
+    Player[playerid][pScore],    // ���� ������� (Score)
+    GetPlayerMoney(playerid),    // ������ �� �����
+    Player[playerid][pHunger]    // ������� ������
+  );
+
+  // ������� ��� � ���������� ���� (����� MSGBOX - ������ ����� � ������� "��")
+  ShowPlayerDialog(playerid, 9999, DIALOG_STYLE_MSGBOX, "{FFCC00}���� ����������", str, "�������", "");
+
+  return 1;
+}
+CMD:givedonate(playerid, params[])
+{
+ // ��������: ������� ����� ������������ ������ RCON-�����
+ if(!IsPlayerAdmin(playerid)) return 1;
+
+ new targetid, amount;
+
+ // sscanf ��������� ��������� ������ �� ID ������ � ����������
+ if(sscanf(params, "ud", targetid, amount)) 
+  return SendClientMessage(playerid, -1, "{FF0000}�����������: {FFFFFF}/givedonate [ID] [�����]");
+
+ // ��������: ��������� �� �����
+ if(!IsPlayerConnected(targetid)) 
+  return SendClientMessage(playerid, -1, "{FF0000}������: {FFFFFF}����� �� � ����!");
+
+ // ������ �����
+ Player[targetid][pDonate] += amount;
+
+ // �����������
+ new str[128], p_name[MAX_PLAYER_NAME], t_name[MAX_PLAYER_NAME];
+ GetPlayerName(playerid, p_name, sizeof(p_name));
+ GetPlayerName(targetid, t_name, sizeof(t_name));
+
+ format(str, sizeof(str), "������������� %s ����� ��� %d �����-������.", p_name, amount);
+ SendClientMessage(targetid, 0x00FF00FF, str);
+
+ format(str, sizeof(str), "�� ������ ������ %s %d �����-������. ������ ������: %d ���.", t_name, amount, Player[targetid][pDonate]);
+ SendClientMessage(playerid, 0xFFFF00FF, str);
+
+ return 1;
+}
+cmd:snowman(playerid, params[])
+{
+    static bool:IsSnowmanVisible[MAX_PLAYERS]; 
+
+        if(!IsSnowmanVisible[playerid])
+            {
+                    PlayerTextDrawShow(playerid, SnowmanIcon[playerid]);
+                            PlayerTextDrawShow(playerid, SnowmanText[playerid]);
+                                    SendClientMessage(playerid, -1, "{00FF00}[!] ���������� ������� �������!");
+                                            IsSnowmanVisible[playerid] = true;
+                                                }
+                                                    else
+                                                        {
+                                                                PlayerTextDrawHide(playerid, SnowmanIcon[playerid]);
+                                                                        PlayerTextDrawHide(playerid, SnowmanText[playerid]);
+                                                                                SendClientMessage(playerid, -1, "{FF0000}[!] ���������� ������� �����.");
+                                                                                        IsSnowmanVisible[playerid] = false;
+                                                                                            }
+                                                                                                return 1;
+                                                                                                }
+// ---[ Сохранение при выходе ]---
+public OnPlayerDisconnect(playerid, reason)
+{
+    
+  if(IsLogged[playerid])
+ {
+ SavePlayerAccount(playerid);
+ }
+    if(SnowObject[playerid] != 0)
+    {
+        DestroyDynamicObject(SnowObject[playerid]);
+            SnowObject[playerid] = 0;
+            }
+            
+                if(PlayerMoped[playerid] != INVALID_VEHICLE_ID)
+                    {
+                            DestroyVehicle(PlayerMoped[playerid]);
+                                    PlayerMoped[playerid] = INVALID_VEHICLE_ID;
+                    }
+ pWorking[playerid] = false;
+pJobStage[playerid] = 0;
+PlayerTextDrawDestroy(playerid, HungerTD[playerid]) ;
+
+
+  if(pStatusLabel[playerid] != Text3D:INVALID_3DTEXT_ID)
+  {
+    Delete3DTextLabel(pStatusLabel[playerid]);
+    pStatusLabel[playerid] = Text3D:INVALID_3DTEXT_ID;
+  }
+  
+
+    return 1;
+}
+public OnVehicleSpawn(vehicleid)
+{
+    for(new i = 0; i < MAX_PLAYERS; i++)
+        {
+                if(PlayerMoped[i] == vehicleid)
+                        {
+                                    DestroyVehicle(PlayerMoped[i]); // ������� ��� ������
+                                                PlayerMoped[i] = INVALID_VEHICLE_ID; // ��������� ������ ����� �����
+                                                            break;
+                                                                    }
+                                                                        }
+                                                                            return 1;
+                                                                            }
+         CMD:menu(playerid)
+{
+ OpenMainMenu(playerid);
+ return 1;
+}
+
+// ����� ������� ����������� ������ (�����)
+alias:menu("m", "mm"); 
+CMD:goto(playerid, params[])
+{
+ if(!IsAdmin(playerid, 3)) return 1;
+ new targetid;
+ if(sscanf(params, "u", targetid)) return SendClientMessage(playerid, -1, "�����������: /goto [ID]");
+ if(!IsPlayerConnected(targetid)) return SendClientMessage(playerid, -1, "����� �� � ����!");
+
+ new Float:x, Float:y, Float:z;
+ GetPlayerPos(targetid, x, y, z);
+ SetPlayerPos(playerid, x + 1, y, z); // ������������� ����� � �������
+ SetPlayerInterior(playerid, GetPlayerInterior(targetid));
+ SetPlayerVirtualWorld(playerid, GetPlayerVirtualWorld(targetid));
+
+ SendClientMessage(playerid, 0x00FF00FF, "�� ����������������� � ������.");
+ return 1;
+}
+CMD:ban(playerid, params[])
+{
+ if(!IsAdmin(playerid, 4)) return 1;
+ new targetid, reason[64];
+ if(sscanf(params, "us[64]", targetid, reason)) return SendClientMessage(playerid, -1, "�����������: /ban [ID] [�������]");
+ if(!IsPlayerConnected(targetid)) return SendClientMessage(playerid, -1, "����� �� � ����!");
+
+ new str[128], p_name[MAX_PLAYER_NAME], t_name[MAX_PLAYER_NAME];
+ GetPlayerName(playerid, p_name, sizeof(p_name));
+ GetPlayerName(targetid, t_name, sizeof(t_name));
+
+ format(str, sizeof(str), "������������� %s ������� ������ %s. �������: %s", p_name, t_name, reason);
+ SendClientMessageToAll(0xFF0000FF, str);
+
+ BanEx(targetid, reason); // ��� � ����������� �������
+ return 1;
+}
+CMD:payday(playerid)
+{
+  // �������� �� 5 ������� ������� (����������)
+  if(Player[playerid][pAdmin] < 5) 
+    return SendClientMessage(playerid, 0xFF0000FF, "������: ������� �������� ������ ����������!");
+
+  // �������� ���������� ������� PayDay
+  PayDay();
+
+  // ��������� ���� ������� ��� ���� ������ (�� �������)
+  new str[64], name[MAX_PLAYER_NAME];
+  GetPlayerName(playerid, name, sizeof(name));
+  format(str, sizeof(str), "[A] ������������� %s ������ �������������� PayDay!", name);
+  SendClientMessageToAll(0xFFFF00FF, str);
+
+  return 1;
+}
+CMD:givemoney(playerid, params[])
+{
+ if(!IsAdmin(playerid, 5)) return 1;
+ new targetid, amount;
+ if(sscanf(params, "ud", targetid, amount)) return SendClientMessage(playerid, -1, "�����������: /givemoney [ID] [�����]");
+
+ GivePlayerMoney(targetid, amount);
+ SendClientMessage(playerid, 0x00FF00FF, "������ ������.");
+ return 1;
+}
+cmd:snow(playerid, params[])
+{
+    if(SnowObject[playerid] == 0)
+        {
+                // ��������� ������ 18863 (�������������� ����)
+                        // � �������� ��� ���� ���� (Z = 2.0), ����� �� ����� ����� �� ������
+                                SnowObject[playerid] = CreatePlayerObject(playerid, 18863, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 300.0);
+
+                                        // ����������� �� ��������� 2.5 ����� �����
+                                                AttachPlayerObjectToPlayer(playerid, SnowObject[playerid], playerid, 0.0, 0.0, 2.5, 0.0, 0.0, 0.0);
+
+                                                        SetPlayerWeather(playerid, 19); // ������ 19 (������� �����, �� ��� ���� ����� ����� �����)
+                                                                SendClientMessage(playerid, -1, "{00FF00}�������� �������! ���������� ������.");
+                                                                    }
+                                                                        else
+                                                                            {
+                                                                                    DestroyPlayerObject(playerid, SnowObject[playerid]);
+                                                                                            SnowObject[playerid] = 0;
+                                                                                                    SetPlayerWeather(playerid, 1);
+                                                                                                            SendClientMessage(playerid, -1, "{FF0000}�������� ��������.");
+                                                                                                                }
+                                                                                                                    return 1;
+                                                                                                                    }
+CMD:coord(playerid, params[])
+{
+	new Float:x,Float:y,Float:z,Float:a,string[90];
+    	GetPlayerFacingAngle(playerid,a);
+        	GetPlayerPos(playerid,x,y,z);
+
+                	format(string, sizeof(string),"X: %f | Y: %f | Z: %f | A: %f",x,y,z,a);
+                    	SendClientMessage(playerid,0xFFFFFFFF,string);
+                        	return true;
+                            }  
+     CMD:setleader(playerid, params[])
+{
+  if(Player[playerid][pAdmin] < 5) return SendClientMessage(playerid, 0xFF0000FF, "�������� ������ ����������!");
+
+  new targetid, orgid;
+  if(sscanf(params, "ud", targetid, orgid)) return SendClientMessage(playerid, -1, "�����������: /setleader [ID] [1 - ��������, 0 - �������]");
+
+  if(!IsPlayerConnected(targetid)) return SendClientMessage(playerid, -1, "����� �� � ����!");
+
+  Player[targetid][pMember] = orgid;
+  Player[targetid][pRank] = (orgid > 0) ? 10 : 0;
+
+  new str[128], name[MAX_PLAYER_NAME];
+  GetPlayerName(playerid, name, sizeof(name));
+  format(str, sizeof(str), "������������� %s �������� ��� ������� ����������� �%d", name, orgid);
+  SendClientMessage(targetid, 0x00FF00FF, str);
+
+  GetPlayerName(targetid, name, sizeof(name));
+  format(str, sizeof(str), "�� ��������� %s ������� ����������� �%d", name, orgid);
+  SendClientMessage(playerid, 0xFFFF00FF, str);
+
+  SavePlayerAccount(targetid);
+  return 1;
+}
+
+CMD:r(playerid, params[])
+{
+  if(Player[playerid][pMember] != 1) return SendClientMessage(playerid, -1, "�� �� ��������� ��������!");
+  if(isnull(params)) return SendClientMessage(playerid, -1, "�����������: /r [���������]");
+
+  new str[144], name[MAX_PLAYER_NAME];
+  GetPlayerName(playerid, name, sizeof(name));
+  format(str, sizeof(str), "[R] %s %s[%d]: %s", GetHospitalRank(Player[playerid][pRank]), name, playerid, params);
+
+  for(new i = 0; i < MAX_PLAYERS; i++)
+  {
+    if(IsLogged[i] && Player[i][pMember] == 1) SendClientMessage(i, 0x33CCFFFF, str);
+  }
+  return 1;
+}
+
+CMD:invite(playerid, params[])
+{
+  if(Player[playerid][pMember] != 1 || Player[playerid][pRank] < 9) return SendClientMessage(playerid, -1, "�� �� �����!");
+
+  new targetid;
+  if(sscanf(params, "u", targetid)) return SendClientMessage(playerid, -1, "�����������: /invite [ID]");
+  if(!IsPlayerConnected(targetid)) return SendClientMessage(playerid, -1, "����� �� � ����!");
+
+  Player[targetid][pMember] = 1;
+  Player[targetid][pRank] = 1;
+
+  SendClientMessage(targetid, 0x00FF00FF, "�� ���� ������� � ��������!");
+  SendClientMessage(playerid, 0x00FF00FF, "�� ������� ������.");
+  SavePlayerAccount(targetid);
+  return 1;
+}
+// ������� ��� ������� 5 ������
+CMD:addgps(playerid, params[])
+{
+  if(Player[playerid][pAdmin] < 5) 
+    return SendClientMessage(playerid, 0xFF0000FF, "������: ������� �������� ������ ��������������� 5 ������!");
+  
+  if(TotalGPS >= MAX_GPS_LOCATIONS) 
+    return SendClientMessage(playerid, -1, "������: �������� ����� ����� GPS!");
+    
+  if(isnull(params)) 
+    return SendClientMessage(playerid, -1, "�������������: /addgps [��������]");
+
+  new Float:x, Float:y, Float:z;
+  GetPlayerPos(playerid, x, y, z);
+
+  // ���������� � ������
+  format(GPSData[TotalGPS][gName], 64, "%s", params);
+  GPSData[TotalGPS][gX] = x;
+  GPSData[TotalGPS][gY] = y;
+  GPSData[TotalGPS][gZ] = z;
+
+  TotalGPS++; // ������� ����������� �������
+
+  // ��������� � ����
+  SaveGPSPoint(TotalGPS - 1, params, x, y, z);
+  
+  new str[128];
+  format(str, sizeof(str), "�� �������� ����� '{FFFF00}%s{FFFFFF}' � ������ GPS!", params);
+  SendClientMessage(playerid, -1, str);
+  return 1;
+}
+
+// ������� ��� ���� �������
+CMD:gps(playerid, params[])
+{
+  if(TotalGPS == 0) 
+    return SendClientMessage(playerid, -1, "���������: ������ ������� ����.");
+
+  new list[1500] = ""; 
+  for(new i = 0; i < TotalGPS; i++)
+  {
+    format(list, sizeof(list), "%s%d. %sn", list, i + 1, GPSData[i][gName]);
+  }
+
+  ShowPlayerDialog(playerid, 8800, DIALOG_STYLE_LIST, "{FFFF00}���������", list, "�������", "�������");
+  return 1;
+}
+CMD:giverank(playerid, params[])
+{
+  if(Player[playerid][pMember] != 1 || Player[playerid][pRank] < 9) return SendClientMessage(playerid, -1, "�� �� �����!");
+
+  new targetid, rank;
+  if(sscanf(params, "ud", targetid, rank)) return SendClientMessage(playerid, -1, "�����������: /giverank [ID] [1-10]");
+  if(rank < 1 || rank > 10) return SendClientMessage(playerid, -1, "���� �� 1 �� 10!");
+
+  Player[targetid][pRank] = rank;
+  new str[128];
+  format(str, sizeof(str), "����� ������� ��� ���� ��: %s", GetHospitalRank(rank));
+  SendClientMessage(targetid, 0xFFFF00FF, str);
+  SavePlayerAccount(targetid);
+  return 1;
+}
+stock rus(string[])//сток русс тхт
+{
+    new new_string[256];
+        for(new i = 0, j = 0; string[i] != '\0'; i++)
+            {
+                    if(string[i] == 0xD0 && string[i+1] >= 0x90 && string[i+1] <= 0xBF)
+                            {
+                                        new_string[j++] = string[++i] + 0x30;
+                                                }
+                                                        else if(string[i] == 0xD0 && string[i+1] == 0x81) // Ё
+                                                                {
+                                                                            new_string[j++] = 0xA8;
+                                                                                        i++;
+                                                                                                }
+                                                                                                        else if(string[i] == 0xD1 && string[i+1] >= 0x80 && string[i+1] <= 0x8F)
+                                                                                                                {
+                                                                                                                            new_string[j++] = string[++i] + 0x70;
+                                                                                                                                    }
+                                                                                                                                            else if(string[i] == 0xD1 && string[i+1] == 0x91) // ё
+                                                                                                                                                    {
+                                                                                                                                                                new_string[j++] = 0xB8;
+                                                                                                                                                                            i++;
+                                                                                                                                                                                    }
+                                                                                                                                                                                            else new_string[j++] = string[i];
+                                                                                                                                                                                                }
+                                                                                                                                                                                                    return new_string;
+                                                                                                                                                                                                    }
+
+stock fix(string[])
+{
+    new new_string[256], i, j;
+        while(string[i] != '\0' && j < sizeof(new_string) - 1)
+            {
+                    if(string[i] == 0xD0 && string[i+1] >= 0x90 && string[i+1] <= 0xBF)
+                            {
+                                        new_string[j++] = string[++i] + 0x30;
+                                                }
+                                                        else if(string[i] == 0xD0 && string[i+1] == 0x81) // Ё
+                                                                {
+                                                                            new_string[j++] = 0xA8; i++;
+                                                                                    }
+                                                                                            else if(string[i] == 0xD1 && string[i+1] >= 0x80 && string[i+1] <= 0x8F)
+                                                                                                    {
+                                                                                                                new_string[j++] = string[++i] + 0x70;
+                                                                                                                        }
+                                                                                                                                else if(string[i] == 0xD1 && string[i+1] == 0x91) // ё
+                                                                                                                                        {
+                                                                                                                                                    new_string[j++] = 0xB8; i++;
+                                                                                                                                                            }
+                                                                                                                                                                    else new_string[j++] = string[i];
+                                                                                                                                                                            i++;
+                                                                                                                                                                                }
+                                                                                                                                                                                    new_string[j] = '\0';
+                                                                                                                                                                                        return new_string;
+                                                                                                                                                                                        }
+
+stock SavePlayerAccount(playerid) // ���������� 
+{
+ new name[MAX_PLAYER_NAME], path[64];
+ GetPlayerName(playerid, name, sizeof(name));
+ format(path, sizeof(path), "users/%s.ini", name);
+ new iniFile = ini_openFile(path);
+ if(iniFile >= 0)
+ {
+  ini_setInteger(iniFile, "Money", GetPlayerMoney(playerid));
+  ini_setInteger(iniFile, "Score", Player[playerid][pScore]);
+  ini_setInteger(iniFile, "Hunger", Player[playerid][pHunger]);
+  ini_setInteger(iniFile, "Admin", Player[playerid][pAdmin]);
+  ini_setInteger(iniFile, "Donate", Player[playerid][pDonate]);
+  ini_setInteger(iniFile, "Vip", Player[playerid][pVip]);
+  ini_setInteger(iniFile, "Exp", Player[playerid][pExp]);
+  ini_setInteger(iniFile, "Member", Player[playerid][pMember]);
+  ini_setInteger(iniFile, "Rank", Player[playerid][pRank]);
+  ini_setInteger(iniFile, "Job", Player[playerid][pJob]);
+  ini_closeFile(iniFile);
+ }
+ return 1;
+}
+stock OpenMainMenu(playerid)
+{
+  ShowPlayerDialog(playerid, 999, DIALOG_STYLE_LIST, "{000000}������� ����", 
+    "1. ����������\n2. ������ ������\n3. ��������� (GPS)\n4. {FFCC00}����� �������", 
+    "�������", "�������");
+  return 1;
+}
+stock GetHospitalRank(rankid)
+{
+  new name[32];
+  switch(rankid)
+  {
+    case 1: name = "������";
+    case 2: name = "��������";
+    case 3: name = "��������";
+    case 4: name = "��������";
+    case 5: name = "����������";
+    case 6: name = "������";
+    case 7: name = "�� �������������";
+    case 8: name = "���. ����������";
+    case 9: name = "���. ����. �����";
+    case 10: name = "������� ����";
+    default: name = "�����������";
+  }
+  return name;
+}
+stock pName(playerid)
+{
+  new name[MAX_PLAYER_NAME];
+  GetPlayerName(playerid, name, sizeof(name));
+  return name; // � ��������� ������� ����������� ��� ������ ������ ��� ����.
+}
+stock CreateGameTD(playerid)
+{
+  // ���
+  Game_BarBG[playerid] = CreatePlayerTextDraw(playerid, 240.0, 380.0, "_");
+  PlayerTextDrawUseBox(playerid, Game_BarBG[playerid], 1);
+  PlayerTextDrawBoxColor(playerid, Game_BarBG[playerid], 0x000000AA);
+  PlayerTextDrawTextSize(playerid, Game_BarBG[playerid], 400.0, 0.0);
+  PlayerTextDrawLetterSize(playerid, Game_BarBG[playerid], 0.0, 2.0);
+
+  // ������� ���� (����)
+  Game_BarZone[playerid] = CreatePlayerTextDraw(playerid, 310.0, 382.0, "_");
+  PlayerTextDrawUseBox(playerid, Game_BarZone[playerid], 1);
+  PlayerTextDrawBoxColor(playerid, Game_BarZone[playerid], 0x00FF00AA);
+  PlayerTextDrawTextSize(playerid, Game_BarZone[playerid], 330.0, 0.0);
+  PlayerTextDrawLetterSize(playerid, Game_BarZone[playerid], 0.0, 1.6);
+
+  // ��������
+  Game_BarLine[playerid] = CreatePlayerTextDraw(playerid, 242.0, 380.0, "_");
+  PlayerTextDrawUseBox(playerid, Game_BarLine[playerid], 1);
+  PlayerTextDrawBoxColor(playerid, Game_BarLine[playerid], 0xFFFFFFFF);
+  PlayerTextDrawTextSize(playerid, Game_BarLine[playerid], 245.0, 0.0);
+  PlayerTextDrawLetterSize(playerid, Game_BarLine[playerid], 0.0, 2.0);
+}
+forward OnGameUpdate(playerid);
+public OnGameUpdate(playerid)
+{
+  if(!IsGameActive[playerid]) return 0;
+
+  if(Game_Direction[playerid] == 0) // �������� ������
+  {
+    Game_LinePos[playerid] += 4.5;
+    if(Game_LinePos[playerid] >= 395.0) Game_Direction[playerid] = 1;
+  }
+  else // �������� �����
+  {
+    Game_LinePos[playerid] -= 4.5;
+    if(Game_LinePos[playerid] <= 242.0) Game_Direction[playerid] = 0;
+  }
+
+  // ��������� ������� ��������
+  PlayerTextDrawTextSize(playerid, Game_BarLine[playerid], Game_LinePos[playerid] + 3.0, 0.0);
+  PlayerTextDrawShow(playerid, Game_BarLine[playerid]);
+  return 1;
+}
+stock SetNextElectricPoint(playerid)
+{
+  new rand = random(sizeof(ElectricPoints));
+  CurrentPoint[playerid] = rand; // ���������� ������
+
+  SetPlayerCheckpoint(playerid, ElectricPoints[rand][0], ElectricPoints[rand][1], ElectricPoints[rand][2], 3.0);
+  SendClientMessage(playerid, 0xFFFF00FF, "�������: � ���������� ������� ����� ����������� �����. �������!");
+  return 1;
+}
+// ������ ���
+// --- [ ������� ����-���� ��������� ] ---
+
+stock ShowElectricGame(playerid)
+{
+ // ��� �����
+ Game_BarBG[playerid] = CreatePlayerTextDraw(playerid, 240.0, 380.0, "_");
+ PlayerTextDrawUseBox(playerid, Game_BarBG[playerid], 1);
+ PlayerTextDrawBoxColor(playerid, Game_BarBG[playerid], 0x000000AA);
+ PlayerTextDrawTextSize(playerid, Game_BarBG[playerid], 400.0, 0.0);
+ PlayerTextDrawLetterSize(playerid, Game_BarBG[playerid], 0.0, 2.0);
+
+ // ���� (������� ����)
+ Game_BarZone[playerid] = CreatePlayerTextDraw(playerid, 310.0, 382.0, "_");
+ PlayerTextDrawUseBox(playerid, Game_BarZone[playerid], 1);
+ PlayerTextDrawBoxColor(playerid, Game_BarZone[playerid], 0x00FF00AA);
+ PlayerTextDrawTextSize(playerid, Game_BarZone[playerid], 335.0, 0.0);
+ PlayerTextDrawLetterSize(playerid, Game_BarZone[playerid], 0.0, 1.6);
+
+ // ��������
+ Game_BarLine[playerid] = CreatePlayerTextDraw(playerid, 242.0, 380.0, "_");
+ PlayerTextDrawUseBox(playerid, Game_BarLine[playerid], 1);
+ PlayerTextDrawBoxColor(playerid, Game_BarLine[playerid], 0xFFFFFFFF);
+ PlayerTextDrawTextSize(playerid, Game_BarLine[playerid], 245.0, 0.0);
+ PlayerTextDrawLetterSize(playerid, Game_BarLine[playerid], 0.0, 2.0);
+
+ PlayerTextDrawShow(playerid, Game_BarBG[playerid]);
+ PlayerTextDrawShow(playerid, Game_BarZone[playerid]);
+ PlayerTextDrawShow(playerid, Game_BarLine[playerid]);
+
+ Game_LinePos[playerid] = 242.0;
+ Game_Direction[playerid] = 0;
+ Game_SuccessHits[playerid] = 0;
+ IsGameActive[playerid] = true;
+ TogglePlayerControllable(playerid, 0); // ��������� ������
+
+ Game_Timer[playerid] = SetTimerEx("OnElectricUpdate", 30, true, "i", playerid);
+ return 1;
+}
+stock FinishElectricJob(playerid)
+{
+ KillTimer(Game_Timer[playerid]); // ������������� ������ ��������
+ IsGameActive[playerid] = false; // ���� ��������
+ TogglePlayerControllable(playerid, 1); // ������������� ������
+
+ // �������� ����������
+ PlayerTextDrawHide(playerid, Game_BarBG[playerid]);
+ PlayerTextDrawHide(playerid, Game_BarZone[playerid]);
+ PlayerTextDrawHide(playerid, Game_BarLine[playerid]);
+
+ GivePlayerMoney(playerid, 800); // ��������
+ PlayerPlaySound(playerid, 1058, 0.0, 0.0, 0.0);
+ SendClientMessage(playerid, 0x00FF00FF, "������ ��������! +800$. ��������� ����� � ����������.");
+
+ SetNextElectricPoint(playerid); // ������ ����� ������
+ return 1;
+}
+forward OnElectricUpdate(playerid);
+public OnElectricUpdate(playerid)
+{
+ if(!IsGameActive[playerid]) return 0;
+
+ if(Game_Direction[playerid] == 0) {
+  Game_LinePos[playerid] += 5.0;
+  if(Game_LinePos[playerid] >= 395.0) Game_Direction[playerid] = 1;
+ } else {
+  Game_LinePos[playerid] -= 5.0;
+  if(Game_LinePos[playerid] <= 242.0) Game_Direction[playerid] = 0;
+ }
+ PlayerTextDrawTextSize(playerid, Game_BarLine[playerid], Game_LinePos[playerid] + 3.0, 0.0);
+ PlayerTextDrawShow(playerid, Game_BarLine[playerid]);
+ return 1;
+}
+forward FinishCleaning(playerid);
+public FinishCleaning(playerid)
+{
+  IsCleaning[playerid] = false;
+  ClearAnimations(playerid); // ������������� ��������
+
+  GivePlayerMoney(playerid, 150); // �������� �� �����
+  SendClientMessage(playerid, 0x00FF00FF, "������� ����! �� �������� 150$.");
+
+  // ��������� � ��������� �����
+  JanitorStep[playerid]++;
+
+  // ���� ����� ����������� � �������� ���� ������
+  if(JanitorStep[playerid] >= sizeof(JanitorPoints)) 
+  {
+    JanitorStep[playerid] = 0;
+    SendClientMessage(playerid, 0xFFFF00FF, "�� ��������� ����! ������� �������� ��� �� ��������� �����.");
+  }
+
+  new step = JanitorStep[playerid];
+  SetPlayerCheckpoint(playerid, JanitorPoints[step][0], JanitorPoints[step][1], JanitorPoints[step][2], 3.0);
+  return 1;
+}
+stock SetNextWaterPoint(playerid)
+{
+ new rand = random(sizeof(WaterPoints));
+  SetPlayerCheckpoint(playerid, WaterPoints[rand][0], WaterPoints[rand][1], WaterPoints[rand][2], 3.0);
+   return 1;
+   }
+   stock FinishWaterJob(playerid)
+{
+ IsWaterGame[playerid] = false; // ���������� ��� ����������
+ CancelSelectTextDraw(playerid);
+ TogglePlayerControllable(playerid, 1);
+
+ // �������� � ������� ����������
+ PlayerTextDrawHide(playerid, Water_BG_L[playerid]);
+ PlayerTextDrawHide(playerid, Water_Bar_L[playerid]);
+ PlayerTextDrawHide(playerid, Water_BG_R[playerid]);
+ PlayerTextDrawHide(playerid, Water_Bar_R[playerid]);
+ PlayerTextDrawHide(playerid, Water_Btn_L[playerid]);
+ PlayerTextDrawHide(playerid, Water_Btn_R[playerid]);
+
+ GivePlayerMoney(playerid, 650);
+ SendClientMessage(playerid, 0x00FF00FF, "�������� � �����! +650$. ������� �� ��������� �����.");
+
+ SetNextWaterPoint(playerid); // ������ ����� ������
+ return 1;
+}
+stock ShowWaterGame(playerid)
+{
+  // ����� ����� (���)
+  Water_BG_L[playerid] = CreatePlayerTextDraw(playerid, 200.0, 150.0, "_");
+  PlayerTextDrawUseBox(playerid, Water_BG_L[playerid], 1);
+  PlayerTextDrawBoxColor(playerid, Water_BG_L[playerid], 0x00000088);
+  PlayerTextDrawTextSize(playerid, Water_BG_L[playerid], 240.0, 150.0); // ������ 150
+  PlayerTextDrawLetterSize(playerid, Water_BG_L[playerid], 0.0, 15.0);
+
+  // ����� ����� (����������)
+  Water_Bar_L[playerid] = CreatePlayerTextDraw(playerid, 200.0, 150.0, "_");
+  PlayerTextDrawUseBox(playerid, Water_Bar_L[playerid], 1);
+  PlayerTextDrawBoxColor(playerid, Water_Bar_L[playerid], 0xFF0000AA); // �������
+  PlayerTextDrawTextSize(playerid, Water_Bar_L[playerid], 240.0, 0.0);
+  PlayerTextDrawLetterSize(playerid, Water_Bar_L[playerid], 0.0, 0.0);
+
+  // ������ ����� (���)
+  Water_BG_R[playerid] = CreatePlayerTextDraw(playerid, 400.0, 150.0, "_");
+  PlayerTextDrawUseBox(playerid, Water_BG_R[playerid], 1);
+  PlayerTextDrawBoxColor(playerid, Water_BG_R[playerid], 0x00000088);
+  PlayerTextDrawTextSize(playerid, Water_BG_R[playerid], 440.0, 150.0);
+  PlayerTextDrawLetterSize(playerid, Water_BG_R[playerid], 0.0, 15.0);
+
+  // ������ ����� (����������)
+  Water_Bar_R[playerid] = CreatePlayerTextDraw(playerid, 400.0, 150.0, "_");
+  PlayerTextDrawUseBox(playerid, Water_Bar_R[playerid], 1);
+  PlayerTextDrawBoxColor(playerid, Water_Bar_R[playerid], 0x0000FFAA); // �����
+  PlayerTextDrawTextSize(playerid, Water_Bar_R[playerid], 440.0, 0.0);
+  PlayerTextDrawLetterSize(playerid, Water_Bar_R[playerid], 0.0, 0.0);
+
+  // ����� ������ (����)
+  Water_Btn_L[playerid] = CreatePlayerTextDraw(playerid, 195.0, 320.0, "LD_SPAC:white");
+  PlayerTextDrawFont(playerid, Water_Btn_L[playerid], 4);
+  PlayerTextDrawColor(playerid, Water_Btn_L[playerid], 0xFF0000FF);
+  PlayerTextDrawTextSize(playerid, Water_Btn_L[playerid], 50.0, 50.0);
+  PlayerTextDrawSetSelectable(playerid, Water_Btn_L[playerid], 1);
+
+  // ������ ������ (����)
+  Water_Btn_R[playerid] = CreatePlayerTextDraw(playerid, 395.0, 320.0, "LD_SPAC:white");
+  PlayerTextDrawFont(playerid, Water_Btn_R[playerid], 4);
+  PlayerTextDrawColor(playerid, Water_Btn_R[playerid], 0x0000FFFF);
+  PlayerTextDrawTextSize(playerid, Water_Btn_R[playerid], 50.0, 50.0);
+  PlayerTextDrawSetSelectable(playerid, Water_Btn_R[playerid], 1);
+
+  // ���������� ��
+  PlayerTextDrawShow(playerid, Water_BG_L[playerid]);
+  PlayerTextDrawShow(playerid, Water_Bar_L[playerid]);
+  PlayerTextDrawShow(playerid, Water_BG_R[playerid]);
+  PlayerTextDrawShow(playerid, Water_Bar_R[playerid]);
+  PlayerTextDrawShow(playerid, Water_Btn_L[playerid]);
+  PlayerTextDrawShow(playerid, Water_Btn_R[playerid]);
+
+  Water_Val_L[playerid] = 0.0;
+  Water_Val_R[playerid] = 0.0;
+  IsWaterGame[playerid] = true;
+  SelectTextDraw(playerid, 0xFFFFFFFF); // �������� ������
+  return 1;
+}
+// ������ ����
+stock LoadGPS()
+{
+  if(!fexist(GPS_FILE)) return print("���� GPS �� ������.");
+
+  new iniFile = ini_openFile(GPS_FILE);
+  ini_getInteger(iniFile, "Total", TotalGPS);
+
+  for(new i = 0; i < TotalGPS; i++)
+  {
+    new key[32];
+    format(key, sizeof(key), "Name_%d", i); ini_getString(iniFile, key, GPSData[i][gName]);
+    format(key, sizeof(key), "PosX_%d", i); ini_getFloat(iniFile, key, GPSData[i][gX]);
+    format(key, sizeof(key), "PosY_%d", i); ini_getFloat(iniFile, key, GPSData[i][gY]);
+    format(key, sizeof(key), "PosZ_%d", i); ini_getFloat(iniFile, key, GPSData[i][gZ]);
+  }
+  ini_closeFile(iniFile);
+  printf("[GPS] ��������� �����: %d", TotalGPS);
+  return 1;
+}
+
+stock SaveGPSPoint(id, name[], Float:x, Float:y, Float:z)
+{
+  new iniFile = ini_openFile(GPS_FILE);
+  if(iniFile < 0) iniFile = ini_createFile(GPS_FILE);
+  
+  iniFile = ini_openFile(GPS_FILE);
+  ini_setInteger(iniFile, "Total", TotalGPS); 
+
+  new key[32];
+  format(key, sizeof(key), "Name_%d", id); ini_setString(iniFile, key, name);
+  format(key, sizeof(key), "PosX_%d", id); ini_setFloat(iniFile, key, x);
+  format(key, sizeof(key), "PosY_%d", id); ini_setFloat(iniFile, key, y);
+  format(key, sizeof(key), "PosZ_%d", id); ini_setFloat(iniFile, key, z);
+  
+  ini_closeFile(iniFile);
+  return 1;
+}
